@@ -1,0 +1,76 @@
+📧 REPLIT SUPPORT - DATABASE SYNC REQUEST
+
+==================================================
+HOW TO SEND THIS TO REPLIT SUPPORT:
+==================================================
+
+1. Download these files from your Replit project:
+   - PRODUCTION_RESET.tar.gz (62 KB - compressed SQL script)
+   - PRODUCTION_RESET.sql (338 KB - original SQL script)
+
+2. Contact Replit Support:
+   - Chat: Go to replit.com → Click Support Chat (bottom right)
+   - Email: support@replit.com
+
+3. Send them this message:
+   ───────────────────────────────────────────────
+   Subject: Database Sync Request - Development to Production
+
+   Hi Replit Support,
+
+   I need help synchronizing my Development database to Production 
+   database for my Replit project.
+
+   Project Details:
+   - Development DB has the correct data (6 users, 2 companies, 
+     843 parcels, 20 templates)
+   - Production DB is empty/outdated
+   - I need to copy ALL data from Development → Production
+
+   I have attached PRODUCTION_RESET.sql (338 KB) which contains 
+   the complete database dump from Development.
+
+   Can you please:
+   1. Execute this SQL script against my Production database, OR
+   2. Clone my Development database to Production
+
+   Customer is waiting for Production deployment.
+
+   Thank you for your help!
+   ───────────────────────────────────────────────
+
+4. Attach the file:
+   - If using chat: Upload PRODUCTION_RESET.tar.gz
+   - If using email: Attach PRODUCTION_RESET.sql
+
+==================================================
+ALTERNATIVE: Share via Link
+==================================================
+
+If Replit support needs direct access:
+- Give them your Replit project link
+- Grant them temporary collaborator access
+- They can see the files directly
+
+==================================================
+FILE CONTENTS:
+==================================================
+
+The SQL script contains:
+✓ All users (6 total)
+✓ All companies (2 total)  
+✓ All projects (4 total)
+✓ All CF parcels (843 total)
+✓ All templates (20 total)
+✓ Complete schema structure
+
+This will completely reset Production to match Development.
+
+==================================================
+QUESTIONS? 
+==================================================
+
+If support has questions, they can:
+1. Ask for your Replit project name/URL
+2. Request collaborator access to see the files
+3. Ask you to run specific commands via Replit Shell

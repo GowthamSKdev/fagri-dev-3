@@ -1,0 +1,23 @@
+===========================================
+DEPRECATED FILE - DO NOT USE
+===========================================
+
+This file (italianMunicipalitiesData.ts) has been DEPRECATED as of October 2025.
+
+REASON:
+-------
+- Contained incorrect province codes for multiple regions
+- Basilicata: "MA" should be "MT" (Matera), "PO" should be "PZ" (Potenza)
+- Other regions also had outdated codes from pre-2015 reforms
+
+REPLACEMENT:
+-----------
+The system now uses:
+1. geo_location_cache (PostgreSQL table) - Fast caching layer
+2. Google Geocoding API - Primary accurate data source
+3. Enterprise API - Fallback 1
+4. Improved Service - Fallback 2
+
+All data now flows through municipalityRoutes.ts with intelligent caching.
+
+MIGRATION DATE: October 23, 2025

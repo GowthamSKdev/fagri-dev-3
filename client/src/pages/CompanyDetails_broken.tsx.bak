@@ -1,0 +1,2598 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useParams, useLocation } from 'wouter';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { apiRequest } from '@/lib/queryClient';
+import { useToast } from '@/hooks/use-toast';
+import { Layout } from '@/components/Layout';
+import { CertificateView } from '@/components/CertificateView';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { 
+  Building2, 
+  MapPin, 
+  Phone, 
+  Mail, 
+  CreditCard, 
+  FileText,
+  Calendar,
+  ArrowLeft,
+  ArrowRight,
+  Shield,
+  ExternalLink,
+  Eye,
+  CheckCircle,
+  AlertCircle,
+  Lock,
+  Calculator,
+  Euro,
+  DollarSign,
+  Leaf,
+  Trees,
+  Wheat,
+  Plus
+} from 'lucide-react';
+import landscapeImagePath from '@assets/image_1756491904715.png';
+import fagriLogoOfficial from '@assets/fagri-logo-official.png';
+import fagriLogo from '@assets/FAGRI (1)_1756141591789.png';
+import { useLanguage } from '@/contexts/LanguageContext';
+import { useAuth } from '@/hooks/useAuth';
+import { ITALIAN_PROVINCES, COMMON_MUNICIPALITIES } from '../utils/italianProvinces';
+import { ProvinceAutocomplete } from '../components/ProvinceAutocomplete';
+import { MunicipalityAutocomplete } from '../components/MunicipalityAutocomplete';
+import { companies } from '@shared/schema';
+import type { CorporateCertificate } from '@shared/schema';
+
+type Company = typeof companies.$inferSelect;
+import { SimpleMitigation } from '@/components/SimpleMitigation';
+import { CleanCertificateView } from '@/components/CleanCertificateView';
+
+// All project costs are handled in individual project detail pages
+
+// SHARED PLANT TYPE TRANSLATIONS - Same as RenewableEnergyProjectDetails.tsx
+const PLANT_TYPE_LABELS = {
+  'eolico': { it: 'EOLICO (Windkraft)', en: 'WIND POWER' },
+  'solare_fotovoltaico': { it: 'FOTOVOLTAICO', en: 'SOLAR PHOTOVOLTAIC' },
+  'idroelettrico': { it: 'IDROELETTRICO', en: 'HYDROELECTRIC' },
+  'biomasse': { it: 'BIOMASSE', en: 'BIOMASS' },
+  'geotermico': { it: 'GEOTERMICO', en: 'GEOTHERMAL' },
+  'marino': { it: 'ENERGIA MARINA', en: 'MARINE ENERGY' },
+  'idrogeno': { it: 'IDROGENO', en: 'HYDROGEN' }
+} as const;
+
+// SHARED HELPER FUNCTION FOR PLANT TYPE TRANSLATION
+const getPlantTypeLabel = (plantType: string, language: 'it' | 'en', short = false) => {
+  const key = plantType as keyof typeof PLANT_TYPE_LABELS;
+  const labels = PLANT_TYPE_LABELS[key];
+  
+  if (!labels) {
+    console.warn(`⚠️ Plant type "${plantType}" not found in PLANT_TYPE_LABELS`);
+    return plantType?.toUpperCase() || '';
+  }
+  
+  if (short) {
+    // For short version, use consistent translations
+    const shortLabels = {
+      'eolico': { it: 'Eolico', en: 'Wind' },
+      'solare_fotovoltaico': { it: 'Fotovoltaico', en: 'Solar Photovoltaic' },
+      'idroelettrico': { it: 'Idroelettrico', en: 'Hydroelectric' },
+      'biomasse': { it: 'Biomasse', en: 'Biomass' },
+      'geotermico': { it: 'Geotermico', en: 'Geothermal' },
+      'marino': { it: 'Energia Marina', en: 'Marine Energy' },
+      'idrogeno': { it: 'Idrogeno', en: 'Hydrogen' }
+    };
+    return shortLabels[key] ? shortLabels[key][language] : plantType;
+  }
+  
+  return labels[language];
+};
+
+export default function CompanyDetails() {
+  const { id } = useParams();
+  const [location, navigate] = useLocation();
+  const { t, currentLanguage } = useLanguage();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  // Detect if user is admin (can edit everything)
+  const { user } = useAuth();
+  const isAdminUser = user?.role === 'admin';
+
+  // ZURÜCK NAVIGATION - Erkennt woher der User kommt
+  const urlParams = new URLSearchParams(location.split('?')[1] || '');
+  const fromAdminCompanies = urlParams.get('from') === 'admin-companies';
+  
+  const handleBackNavigation = () => {
+    if (fromAdminCompanies) {
+      // DIREKTE NAVIGATION zur Admin Company Management 
+      // Verwende den gleichen Ansatz wie im AdminDashboard für Companies View
+      navigate('/admin-dashboard');
+    } else {
+      // Standard Browser zurück
+      window.history.back();
+    }
+  };
+
+  // Project costs are calculated in individual project details pages
+
+
+  const [activeTab, setActiveTab] = useState<'info' | 'banking' | 'assets' | 'rappresentante' | 'mitigation' | 'blockchain' | 'registration' | 'reports'>('info');
+  const [selectedReport, setSelectedReport] = useState<any>(null);
+  const [autoSaveTimeout, setAutoSaveTimeout] = useState<NodeJS.Timeout | null>(null);
+  const [isFagriMember, setIsFagriMember] = useState(false);
+  
+  // Legacy asset management - kept for compatibility but disabled
+  const [activeAssetTab, setActiveAssetTab] = useState<'terreni' | 'fabbricati' | 'veicoli'>('terreni');
+  const [landEntries, setLandEntries] = useState<any[]>([]); // Empty - legacy disabled
+  const [buildingEntries, setBuildingEntries] = useState<any[]>([]); // Empty - legacy disabled  
+  const [vehicleEntries, setVehicleEntries] = useState<any[]>([]); // Empty - legacy disabled
+
+
+
+  // Save all assets mutation
+  const saveAllAssetsMutation = useMutation({
+    mutationFn: async () => {
+      const response = await fetch(`/api/companies/${id}/assets/save-all`, {
+        method: 'POST',
+        body: JSON.stringify({
+          landEntries,
+          buildingEntries,
+          vehicleEntries
+        }),
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      });
+      if (!response.ok) throw new Error('Failed to save assets');
+      return response.json();
+    },
+    onSuccess: (data) => {
+      toast({
+        title: currentLanguage === 'it' ? 'Assets Salvati' : 'Assets Saved',
+        description: currentLanguage === 'it' ? `${data.assets?.length || 0} assets salvati con successo nel database` : `${data.assets?.length || 0} assets successfully saved to database`,
+        variant: "default"
+      });
+      queryClient.invalidateQueries({ queryKey: ['/api/companies', id] });
+      queryClient.invalidateQueries({ queryKey: ['/api/companies', id, 'assets'] });
+    },
+    onError: (error: any) => {
+      const isLocked = error.message?.includes('locked') || error.status === 403;
+      toast({
+        title: isLocked ? (currentLanguage === 'it' ? 'Assets Bloccati' : 'Assets Locked') : (currentLanguage === 'it' ? 'Errore nel Salvataggio' : 'Save Error'),
+        description: isLocked ? (currentLanguage === 'it' ? 'Gli assets sono bloccati e non possono più essere modificati' : 'Assets are locked and cannot be modified anymore') : error.message || (currentLanguage === 'it' ? 'Impossibile salvare gli assets' : 'Unable to save assets'),
+        variant: "destructive"
+      });
+    }
+  });
+
+  const handleSaveAll = () => {
+    if (isAssetsLocked) {
+      toast({
+        title: currentLanguage === 'it' ? 'Assets Bloccati' : 'Assets Locked',
+        description: currentLanguage === 'it' ? 'Gli assets sono bloccati e non possono più essere modificati' : 'Assets are locked and cannot be modified anymore',
+        variant: "destructive"
+      });
+      return;
+    }
+    saveAllAssetsMutation.mutate();
+  };
+
+  // Legacy function removed
+
+  // Legacy function removed
+
+  // Legacy functions as disabled stubs - needed for JSX references
+  const addLandEntry = () => { console.log('Legacy function disabled'); };
+  const addBuildingEntry = () => { console.log('Legacy function disabled'); };
+  const addVehicleEntry = () => { console.log('Legacy function disabled'); };
+  const updateLandEntry = (id: number, field: string, value: string) => { console.log('Legacy function disabled'); };
+  const updateBuildingEntry = (id: number, field: string, value: string) => { console.log('Legacy function disabled'); };
+  const updateVehicleEntry = (id: number, field: string, value: string) => { console.log('Legacy function disabled'); };
+
+  // Auto-save function for assets
+  const autoSaveAssets = useCallback(() => {
+    if (isAssetsLocked) {
+      console.log('🔒 Auto-save blocked - assets are locked');
+      return;
+    }
+    // Clear existing timeout
+    if (autoSaveTimeout) clearTimeout(autoSaveTimeout);
+    
+    // Set new timeout for 2 seconds after last edit
+    const timeout = setTimeout(() => {
+      console.log('🔄 Auto-saving assets...');
+      
+      // Filter valid entries
+      const validLandEntries = landEntries.filter(entry => 
+        entry.municipality?.trim() && entry.province?.trim() && entry.foglio?.trim() && entry.particella?.trim()
+      );
+      const validBuildingEntries = buildingEntries.filter(entry => 
+        entry.municipality?.trim() && entry.province?.trim() && entry.foglio?.trim() && entry.particella?.trim()
+      );
+      const validVehicleEntries = vehicleEntries.filter(entry => 
+        entry.modello?.trim() && entry.targa?.trim() && entry.telaio?.trim() && entry.immatricolazione?.trim()
+      );
+      
+      // Only save if we have valid entries
+      if (validLandEntries.length > 0 || validBuildingEntries.length > 0 || validVehicleEntries.length > 0) {
+        fetch(`/api/companies/${id}/assets/save-all`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            landEntries: validLandEntries,
+            buildingEntries: validBuildingEntries,
+            vehicleEntries: validVehicleEntries
+          })
+        }).then(() => {
+          console.log('✅ Auto-save successful');
+          queryClient.invalidateQueries({ queryKey: ['assets', id] });
+          queryClient.invalidateQueries({ queryKey: [`/api/companies/${id}/assets`] }); // Use modern API
+        }).catch(error => {
+          console.error('❌ Auto-save failed:', error);
+        });
+      }
+    }, 2000);
+    
+    setAutoSaveTimeout(timeout);
+  }, [landEntries, buildingEntries, vehicleEntries, id, queryClient, autoSaveTimeout]);
+
+  // Legacy updateLandEntry removed
+
+  // Legacy updateBuildingEntry removed
+
+  // Legacy updateVehicleEntry removed
+
+  const removeLandEntry = (id: number) => {
+    if (landEntries.length > 1) {
+      setLandEntries(landEntries.filter(entry => entry.id !== id));
+    }
+  };
+
+  const removeBuildingEntry = (id: number) => {
+    if (buildingEntries.length > 1) {
+      setBuildingEntries(buildingEntries.filter(entry => entry.id !== id));
+    }
+  };
+
+  const removeVehicleEntry = (id: number) => {
+    if (vehicleEntries.length > 1) {
+      setVehicleEntries(vehicleEntries.filter(entry => entry.id !== id));
+    }
+  };
+
+  const { data: company, isLoading, error } = useQuery<Company>({
+    queryKey: [`/api/companies/${id}`],
+    enabled: !!id,
+    staleTime: 30000,
+    gcTime: 300000,
+  });
+
+  const { data: certificates, isLoading: certificatesLoading } = useQuery<CorporateCertificate[]>({
+    queryKey: [`/api/companies/${id}/certificates`],
+    enabled: !!id,
+    staleTime: 30000,
+    gcTime: 300000,
+  });
+
+  // Check asset locking status
+  const { data: assetStatus } = useQuery<{ isLocked: boolean }>({
+    queryKey: [`/api/companies/${id}/assets/status`],
+    enabled: !!id,
+  });
+
+  // SINGLE SOURCE OF TRUTH for asset locking
+  const isAssetsLocked = Boolean(assetStatus?.isLocked || company?.status === 'blockchain_certified');
+
+  // Fetch blockchain reports
+  const { data: blockchainReports = [], isLoading: reportsLoading, error: reportsError } = useQuery<any[]>({
+    queryKey: [`/api/companies/${id}/blockchain-reports`],
+    enabled: !!id && (company?.assetsLocked === true), // Only fetch if assets are locked
+    staleTime: 0, // Always fetch fresh data
+    gcTime: 0, // Don't cache
+  });
+
+  // Fetch setup progress
+  const { data: setupProgress } = useQuery<{ step: string; progress: number; completedSteps: string[] }>({
+    queryKey: [`/api/companies/${id}/setup-progress`],
+    enabled: !!id,
+    staleTime: 10000, // Cache for 10 seconds
+  });
+
+  // Fetch assets for completion status  
+  const { data: assetsData } = useQuery<any>({
+    queryKey: [`/api/companies/${id}/assets`],
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  
+  // Convert grouped assets to flat array for compatibility
+  const assets = [
+    ...(assetsData?.terreni || []),
+    ...(assetsData?.fabbricati || []),
+    ...(assetsData?.veicoli || [])
+  ];
+
+  // Load Simple Assets (Excel imported data) - DEPRECATED: Now uses modern assets API
+  const { data: simpleAssets = [], isLoading: simpleAssetsLoading } = useQuery({
+    queryKey: ['simple-assets', id],
+    queryFn: async () => {
+      // Use modern assets API instead of legacy simple-assets
+      const response = await fetch(`/api/companies/${id}/assets`, { credentials: 'include' });
+      if (!response.ok) throw new Error('Failed to fetch assets');
+      const modernAssets = await response.json();
+      
+      // Convert modern grouped assets to legacy flat format for backward compatibility
+      const flatAssets = [
+        ...modernAssets.terreni.map((asset: any) => ({ ...asset, type: 'terreni' })),
+        ...modernAssets.fabbricati.map((asset: any) => ({ ...asset, type: 'fabbricati' })),
+        ...modernAssets.veicoli.map((asset: any) => ({ ...asset, type: 'veicoli' }))
+      ];
+      
+      console.log(`🔄 MODERNIZED: Converted ${flatAssets.length} modern assets to legacy format for compatibility`);
+      return flatAssets;
+    },
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  // Extract terreni from simple assets for display
+  const importedTerreni = simpleAssets.filter((asset: any) => asset.type === 'terreni').map((asset: any) => ({
+    id: asset.id,
+    municipality: asset.data.municipality || '',
+    province: asset.data.province || '',
+    foglio: asset.data.foglio || '',
+    particella: asset.data.particella || '',
+    superficieCatastale: asset.data.superficieCatastale || '',
+    superficieCondotta: asset.data.superficieCondotta || '',
+    inizioConduzione: asset.data.inizioConduzione || '',
+    formaConduzione: asset.data.formaConduzione || 'ownership',
+    formaConduzioneCustom: asset.data.formaConduzioneCustom || '',
+    fineConduzione: asset.data.fineConduzione || ''
+  }));
+
+  // CRITICAL: Only show as "saved/read-only" if blockchain certificate is activated
+  // Load existing assets from API
+  const { data: existingAssetsData } = useQuery<any>({
+    queryKey: [`/api/companies/${id}/assets`],
+    enabled: !!id,
+  });
+
+  // Extract assets by type from grouped API data
+  const savedLandAssets = existingAssetsData?.terreni || [];
+  const savedBuildingAssets = existingAssetsData?.fabbricati || [];
+  const savedVehicleAssets = existingAssetsData?.veicoli || [];
+
+  const { data: assets_old = [] } = useQuery<any[]>({
+    queryKey: [`/api/companies/${id}/assets`],
+    enabled: !!id,
+  });
+
+  // Fetch mitigation data for completion status
+  const { data: mitigationData } = useQuery<any>({
+    queryKey: [`/api/companies/${id}/mitigation-assessment`],
+    enabled: !!id,
+  });
+
+  // Fetch renewable energy projects
+  const { data: renewableEnergyProjects = [], isLoading: projectsLoading } = useQuery<any[]>({
+    queryKey: [`/api/companies/${id}/renewable-energy-projects`],
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  // Fetch carbon farming projects
+  const { data: carbonFarmingProjects = [], isLoading: carbonProjectsLoading } = useQuery<any[]>({
+    queryKey: [`/api/companies/${id}/carbon-farming-projects`],
+    enabled: !!id,
+    staleTime: 30000,
+  });
+  
+
+
+  // Helper function to check prerequisites before certificate generation
+  // NOTE: This function only checks client-side data that's definitely available
+  // Server-side validation will handle loading states and transient errors for simpleAssets and mitigationData
+  const checkPrerequisites = () => {
+    const errors: string[] = [];
+    
+    // Check company info (always available if loaded)
+    if (!company?.companyName || !company?.partitaIva || !company?.street || !company?.city) {
+      errors.push(currentLanguage === 'it' 
+        ? 'Informazioni aziendali incomplete' 
+        : 'Incomplete company information'
+      );
+    }
+    
+    // Check banking info (always available if loaded)
+    if (!company?.iban || !company?.bank) {
+      errors.push(currentLanguage === 'it' 
+        ? 'Informazioni bancarie mancanti' 
+        : 'Missing banking information'
+      );
+    }
+    
+    // Check legal representative (always available if loaded)
+    if (!company?.representativeFirstName || !company?.representativeLastName || !company?.representativeCodiceFiscale) {
+      errors.push(currentLanguage === 'it' 
+        ? 'Dati rappresentante legale incompleti' 
+        : 'Incomplete legal representative data'
+      );
+    }
+    
+    // SKIP client-side checks for simpleAssets and mitigationData when loading
+    // Let the server handle these validations to avoid false negatives during loading states
+    // The server will return appropriate 503 for transient errors or 422 for actual validation errors
+    
+    if (simpleAssetsLoading) {
+      console.log('🔄 Assets still loading, deferring validation to server...');
+    } else if (simpleAssets && simpleAssets.length === 0) {
+      // Only check if not loading and we have empty result
+      errors.push(currentLanguage === 'it' 
+        ? 'Nessun asset registrato' 
+        : 'No assets registered'
+      );
+    }
+    
+    // For mitigation data, we defer to server validation since we don't have explicit loading state
+    // The server will handle both loading states and actual validation
+    console.log('🔄 Mitigation assessment validation deferred to server...');
+    
+    return errors;
+  };
+
+  // Helper function to determine error type and create appropriate message
+  const getErrorMessage = (error: any, attempt: number, maxAttempts: number) => {
+    const isTransientError = error.status === 503 || error.status === 502 || error.name === 'AbortError' || error.name === 'TimeoutError';
+    const isValidationError = error.status === 400 || error.status === 422;
+    const isAuthError = error.status === 401 || error.status === 403;
+    const isCertificateExistsError = error.status === 409;
+    const isServerError = error.status >= 500;
+    
+    if (isTransientError && attempt < maxAttempts) {
+      return {
+        title: currentLanguage === 'it' ? "Tentativo Fallito" : "Attempt Failed",
+        description: currentLanguage === 'it' 
+          ? `Errore di rete, nuovo tentativo ${attempt + 1}/${maxAttempts}...` 
+          : `Network error, retrying ${attempt + 1}/${maxAttempts}...`,
+        variant: "default" as const
+      };
+    }
+    
+    if (isCertificateExistsError) {
+      // Trigger query refresh to get the latest certificate data
+      setTimeout(() => {
+        const refreshQueries = [
+          [`/api/companies/${id}`],
+          [`/api/companies`, id],
+          [`/api/companies/${id}/blockchain-reports`],
+          [`/api/companies/${id}/certificates`],
+          [`/api/companies/${id}/setup-progress`]
+        ];
+        refreshQueries.forEach(queryKey => {
+          queryClient.invalidateQueries({ queryKey });
+        });
+      }, 500);
+      
+      return {
+        title: currentLanguage === 'it' ? "Certificato Già Esistente" : "Certificate Already Exists",
+        description: currentLanguage === 'it' 
+          ? "Il certificato blockchain è già stato generato per questa azienda. I dati verranno aggiornati automaticamente." 
+          : "The blockchain certificate has already been generated for this company. Data will be refreshed automatically.",
+        variant: "default" as const
+      };
+    }
+    
+    if (isValidationError) {
+      return {
+        title: currentLanguage === 'it' ? "Errore di Validazione" : "Validation Error",
+        description: error.message || (currentLanguage === 'it' 
+          ? "I dati forniti non soddisfano i requisiti necessari" 
+          : "Provided data does not meet the necessary requirements"),
+        variant: "destructive" as const
+      };
+    }
+    
+    if (isAuthError) {
+      return {
+        title: currentLanguage === 'it' ? "Errore di Autorizzazione" : "Authorization Error",
+        description: currentLanguage === 'it' 
+          ? "Non hai i permessi necessari per generare il certificato" 
+          : "You don't have the necessary permissions to generate the certificate",
+        variant: "destructive" as const
+      };
+    }
+    
+    if (isServerError) {
+      return {
+        title: currentLanguage === 'it' ? "Errore del Server" : "Server Error",
+        description: currentLanguage === 'it' 
+          ? "Errore interno del server. Riprova più tardi" 
+          : "Internal server error. Please try again later",
+        variant: "destructive" as const
+      };
+    }
+    
+    // Generic network/connection error
+    return {
+      title: currentLanguage === 'it' ? "Errore di Connessione" : "Connection Error",
+      description: error.message || (currentLanguage === 'it' 
+        ? "Impossibile connettersi al server. Verifica la connessione internet" 
+        : "Unable to connect to server. Please check your internet connection"),
+      variant: "destructive" as const
+    };
+  };
+
+  // Helper function to make API call with timeout and retry logic
+  const makeApiCall = async (attempt: number = 1, maxAttempts: number = 3): Promise<any> => {
+    const timeoutDuration = 60000; // 60 seconds timeout
+    
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
+    
+    try {
+      const response = await fetch(`/api/companies/${id}/blockchain-certificate`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'X-Request-Attempt': attempt.toString()
+        },
+        signal: controller.signal
+      });
+      
+      clearTimeout(timeoutId);
+      
+      // Check for specific error types
+      if (!response.ok) {
+        let errorMessage = 'Failed to generate certificate';
+        try {
+          const errorData = await response.json();
+          errorMessage = errorData.error || errorData.message || errorMessage;
+        } catch {
+          // If response can't be parsed as JSON, use default message
+        }
+        
+        const error = new Error(errorMessage);
+        (error as any).status = response.status;
+        throw error;
+      }
+      
+      return await response.json();
+    } catch (error: any) {
+      clearTimeout(timeoutId);
+      
+      // Handle timeout errors
+      if (error.name === 'AbortError') {
+        const timeoutError = new Error('Certificate generation timeout');
+        (timeoutError as any).name = 'TimeoutError';
+        throw timeoutError;
+      }
+      
+      // Handle transient errors with retry logic
+      const isTransientError = error.status === 503 || error.status === 502 || error.name === 'TimeoutError';
+      
+      if (isTransientError && attempt < maxAttempts) {
+        // Show retry notification
+        const retryMessage = getErrorMessage(error, attempt, maxAttempts);
+        toast(retryMessage);
+        
+        // Wait with exponential backoff + jitter before retry
+        const baseDelay = Math.min(1000 * Math.pow(2, attempt - 1), 5000); // Cap at 5 seconds
+        const jitter = Math.random() * 0.5 + 0.75; // Random factor between 0.75 and 1.25 (±25% jitter)
+        const delayWithJitter = Math.floor(baseDelay * jitter);
+        
+        console.log(`🔄 Retrying in ${delayWithJitter}ms (attempt ${attempt}/${maxAttempts}, base: ${baseDelay}ms, jitter: ${jitter.toFixed(2)})`);
+        await new Promise(resolve => setTimeout(resolve, delayWithJitter));
+        
+        return makeApiCall(attempt + 1, maxAttempts);
+      }
+      
+      throw error;
+    }
+  };
+
+  // IMPROVED: Generate complete blockchain certificate mutation with comprehensive error handling and retry logic
+  const generateCertificateMutation = useMutation({
+    mutationFn: async () => {
+      // 1. Check prerequisites before making API call
+      const prerequisiteErrors = checkPrerequisites();
+      if (prerequisiteErrors.length > 0) {
+        const error = new Error(prerequisiteErrors.join(', '));
+        (error as any).status = 400;
+        (error as any).isPrerequisiteError = true;
+        throw error;
+      }
+      
+      // 2. Make API call with retry logic and timeout handling
+      return await makeApiCall();
+    },
+    onSuccess: () => {
+      toast({
+        title: currentLanguage === 'it' ? "Certificato Blockchain completato" : "Blockchain Certificate completed",
+        description: currentLanguage === 'it' 
+          ? "Registrazione completata! KYC + Assets + Blockchain finalizzato" 
+          : "Registration completed! KYC + Assets + Blockchain finalized",
+        variant: "default"
+      });
+      
+      // Comprehensive cache invalidation
+      const queryKeys = [
+        [`/api/companies/${id}`],
+        [`/api/companies`, id],
+        [`/api/companies/${id}/assets/status`],
+        [`/api/companies/${id}/blockchain-reports`],
+        [`/api/companies/${id}/certificates`],
+        [`/api/companies/${id}/setup-progress`]
+      ];
+      
+      // Invalidate all related queries
+      queryKeys.forEach(queryKey => {
+        queryClient.invalidateQueries({ queryKey });
+      });
+      
+      // FORCE immediate refetch with longer delay to ensure data is ready
+      setTimeout(() => {
+        queryKeys.forEach(queryKey => {
+          queryClient.refetchQueries({ queryKey });
+        });
+      }, 1000);
+    },
+    onError: (error: any) => {
+      const errorMessage = getErrorMessage(error, 1, 1); // Single attempt for final error display
+      toast(errorMessage);
+    }
+  });
+
+  // FIXED COMPLETION VALIDATION - More realistic checks for green checkmarks
+  const completionStatus = {
+    companyInfo: !!(
+      company?.companyName && 
+      company?.legalRepresentativeName && 
+      company?.partitaIva && 
+      company?.street && 
+      company?.city &&
+      company?.representativeCodiceFiscale &&
+      company?.companyEmail
+    ),
+    // Banking: Only require IBAN and bank name (BIC/SWIFT optional)
+    banking: !!(
+      company?.iban && 
+      company?.bank
+    ),
+    assets: !!(
+      simpleAssets && simpleAssets.length > 0 && 
+      simpleAssets.some((asset: any) => 
+        asset.type === 'terreni' || 
+        asset.type === 'fabbricati' || 
+        asset.type === 'veicoli'
+      )
+    ),
+    // Rappresentante: Complete legal representative data required for contracts
+    rappresentante: !!(
+      company?.representativeFirstName &&
+      company?.representativeLastName &&
+      company?.representativeCodiceFiscale &&
+      company?.representativeBirthDate &&
+      company?.representativeBirthPlace &&
+      company?.representativeBirthProvince &&
+      company?.representativeNationality &&
+      company?.representativePhoneNumber &&
+      company?.representativeEmail
+    ),
+    // Mitigation: Accept both 'completed' and 'submitted' status
+    mitigation: !!(
+      mitigationData && 
+      (mitigationData.status === 'completed' || mitigationData.status === 'submitted') && 
+      mitigationData.responses && 
+      Object.keys(mitigationData.responses).length === 15 &&
+      Object.values(mitigationData.responses).some(Boolean)
+    ),
+    blockchain: false // Only true AFTER everything else is complete and manually triggered
+  };
+
+  // Calculate completion - Blockchain should only show when first 4 steps are done
+  const coreSteps = ['companyInfo', 'banking', 'assets', 'mitigation'];
+  const coreCompleted = coreSteps.filter(step => completionStatus[step as keyof typeof completionStatus]).length;
+  const isReadyForBlockchain = coreCompleted === 4;
+  
+  // Show blockchain as completed only if certificate actually exists
+  if (company?.status === 'blockchain_certified' && company?.unifiedCertificate) {
+    completionStatus.blockchain = true;
+  }
+
+  const totalCompleted = Object.values(completionStatus).filter(Boolean).length;
+  const isFullyComplete = totalCompleted === 5;
+
+  // Check if ALL required company fields are filled
+  const isCompanyDataComplete = () => {
+    if (!company) return false;
+    
+    const requiredFields = [
+      // Company basic info
+      company.companyName,
+      company.partitaIva,
+      company.legalForm,
+      company.street,
+      company.streetNumber,
+      company.city,
+      company.postalCode,
+      company.province,
+      company.country,
+      company.companyEmail,
+      company.companyPhone,
+      company.pec,
+      // Legal representative info
+      company.legalRepresentativeName,  // "Nome Completo" field
+      company.representativeFirstName,
+      company.representativeLastName,
+      company.representativeCodiceFiscale,
+      company.representativeEmail,
+      company.representativePhoneNumber
+    ];
+    
+    // Check if all required fields are filled
+    return requiredFields.every(field => field && field.toString().trim() !== '');
+  };
+  
+  // Check if company is ready for projects
+  const isReadyForProjects = () => {
+    if (!company) return false;
+    
+    const hasCompanyData = isCompanyDataComplete();
+    const hasBankingData = !!(company.iban && company.bank);
+    const hasAssets = !!(simpleAssets && simpleAssets.length > 0);
+    const hasMitigation = !!(mitigationData && (mitigationData.status === 'completed' || mitigationData.status === 'submitted'));
+    
+    return hasCompanyData && hasBankingData && hasAssets && hasMitigation;
+  };
+
+  if (isLoading) {
+    return (
+      <Layout>
+        <div className="flex items-center justify-center min-h-96">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-gray-900 mx-auto"></div>
+            <p className="mt-4 text-gray-600">{t('loadingCompanyDetails')}</p>
+          </div>
+        </div>
+      </Layout>
+    );
+  }
+
+  if (error || !company) {
+    return (
+      <Layout>
+        <div className="text-center py-16">
+          <Building2 className="w-16 h-16 text-gray-300 mx-auto mb-6" />
+          <h3 className="text-xl font-semibold text-gray-900 mb-2">
+            {t('companyNotFound')}
+          </h3>
+          <p className="text-gray-600 mb-6">
+            {t('companyNotFoundDesc')}
+          </p>
+          <Button onClick={() => navigate('/my-companies')}>
+            <ArrowLeft className="w-4 h-4 mr-2" />
+            {t('backToCompanies')}
+          </Button>
+        </div>
+      </Layout>
+    );
+  }
+
+  return (
+    <Layout>
+      <div className="min-h-screen bg-gray-50">
+        {/* Enhanced Hero Section with Integrated Quick Actions */}
+        <div className="relative min-h-[500px] overflow-hidden">
+          {/* Background Image */}
+          <div 
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{
+              backgroundImage: `url(${landscapeImagePath})`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center center'
+            }}
+          >
+            <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/20 to-black/40"></div>
+          </div>
+          
+          {/* Header content */}
+          <div className="relative z-10 flex items-center justify-between h-40 px-6">
+            <div className="flex items-center space-x-4">
+              <Button 
+                variant="ghost" 
+                className="text-white/90 hover:text-white hover:bg-white/20 backdrop-blur-sm border border-white/20" 
+                onClick={() => {
+                  // SMART NAVIGATION: Return to the correct category page based on company status
+                  const companyStatus = company?.status;
+                  if (isAdminUser) {
+                    window.history.pushState({}, '', '/admin-dashboard#companies');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                  } else {
+                    // Navigate back to the correct category based on company status
+                    switch(companyStatus) {
+                      case 'active':
+                        navigate('/active-companies');
+                        break;
+                      case 'pending_payment':
+                        navigate('/pending-payment');
+                        break;
+                      case 'inactive':
+                        navigate('/inactive-companies');
+                        break;
+                      case 'blocked':
+                        navigate('/blocked-companies');
+                        break;
+                      default:
+                        // Fallback to active companies for unknown status
+                        navigate('/active-companies');
+                    }
+                  }
+                }}
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </Button>
+              <div>
+                <h1 className="text-2xl font-light text-white drop-shadow-lg">{company.companyName}</h1>
+                <p className="text-white/80 font-light">{t('companyInformation')}</p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-3">
+              {/* COMPLETION STATUS WIDGET - Green checkmarks for completed sections */}
+              <div className="bg-white/10 backdrop-blur-sm border border-white/20 rounded-lg px-4 py-2">
+                <div className="flex items-center space-x-4 text-sm">
+                  <span className="text-white/90 font-medium">
+                    {currentLanguage === 'it' ? 'Completamento' : 'Completion'}:
+                  </span>
+                  <div className="flex items-center space-x-2">
+                    <span className="text-white/80">{totalCompleted}/5</span>
+                    {isFullyComplete && (
+                      <div className="flex items-center text-green-400">
+                        <CheckCircle className="w-4 h-4 mr-1" />
+                        <span className="text-xs font-medium">
+                          {currentLanguage === 'it' ? 'Pronto per Progetti!' : 'Ready for Projects!'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <Badge className={
+                // If certificates exist, company is automatically approved
+                (certificates && certificates.length > 0) || company.status === 'approved' 
+                  ? 'bg-emerald-500/90 text-white border-emerald-400/50 backdrop-blur-sm' 
+                  : company.status === 'pending'
+                  ? 'bg-amber-500/90 text-white border-amber-400/50 backdrop-blur-sm'
+                  : 'bg-white0/90 text-white border-slate-400/50 backdrop-blur-sm'
+              }>
+                {(certificates && certificates.length > 0) || company.status === 'approved' ? (currentLanguage === 'it' ? 'Approvata' : 'Approved') :
+                 company.status === 'pending' ? (currentLanguage === 'it' ? 'In Attesa' : 'Pending') : 
+                 company.status}
+              </Badge>
+            </div>
+          </div>
+          
+          {/* Quick Actions Overlay - Frosted Glass Effect */}
+          <div className="absolute bottom-6 left-6 right-6 z-20">
+            <div className="bg-white/20 backdrop-blur-lg rounded-2xl border border-white/30 p-6 shadow-2xl">
+              <div className="flex items-center space-x-3 mb-4">
+                <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center border border-white/30">
+                  <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                </div>
+                <h3 className="text-lg font-semibold text-white">{t('quickActions')}</h3>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button 
+                  onClick={() => {
+                    if (!isReadyForProjects()) {
+                      toast({
+                        title: currentLanguage === 'it' ? "Dati Incompleti" : "Incomplete Data",
+                        description: currentLanguage === 'it' ? 
+                          "Completare tutti i dati aziendali, bancari, patrimonio e valutazione di mitigazione prima di creare un progetto." :
+                          "Complete all company data, banking, assets and mitigation assessment before creating a project.",
+                        variant: "destructive"
+                      });
+                      return;
+                    }
+                    navigate(`/companies/${id}/renewable-energy`);
+                  }}
+                  disabled={!isReadyForProjects()}
+                  className={`p-4 rounded-xl border text-left transition-all duration-300 backdrop-blur-md ${
+                    isReadyForProjects() 
+                      ? 'bg-black/20 hover:bg-black/30 border-white/40 hover:border-white/60 hover:shadow-xl cursor-pointer text-white' 
+                      : 'bg-black/10 border-white/20 cursor-not-allowed opacity-50 text-white/70'
+                  }`}
+                >
+                  <div className="flex items-center text-emerald-300 mb-2">
+                    <svg className="w-4 h-4 mr-2 text-emerald-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                    <span className="font-medium">{currentLanguage === 'it' ? 'Energia Rinnovabile' : 'Renewable Energy'}</span>
+                  </div>
+                  <p className="text-sm text-emerald-200">
+                    {!isReadyForProjects() && (
+                      <span className="text-red-300 font-semibold">
+                        {currentLanguage === 'it' ? '⚠️ Completa tutti i dati prima' : '⚠️ Complete all data first'}
+                      </span>
+                    )}
+                    {isReadyForProjects() && (
+                      currentLanguage === 'it' ? 'Crea progetto energia solare/eolica' : 'Create solar/wind energy project'
+                    )}
+                  </p>
+                </button>
+                <button 
+                  onClick={() => {
+                    if (!isReadyForProjects()) {
+                      toast({
+                        title: currentLanguage === 'it' ? "Dati Incompleti" : "Incomplete Data",
+                        description: currentLanguage === 'it' ? 
+                          "Completare tutti i dati aziendali, bancari, patrimonio e valutazione di mitigazione prima di creare un progetto." :
+                          "Complete all company data, banking, assets and mitigation assessment before creating a project.",
+                        variant: "destructive"
+                      });
+                      return;
+                    }
+                    // Use instant client-side navigation instead of slow server-dependent routing
+                    window.history.pushState({}, '', `/companies/${id}/carbon-farming`);
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                  }}
+                  disabled={!isReadyForProjects()}
+                  className={`p-4 rounded-xl border text-left transition-all duration-300 backdrop-blur-md ${
+                    isReadyForProjects() 
+                      ? 'bg-black/20 hover:bg-black/30 border-white/40 hover:border-white/60 hover:shadow-xl cursor-pointer text-white' 
+                      : 'bg-black/10 border-white/20 cursor-not-allowed opacity-50 text-white/70'
+                  }`}
+                >
+                  <div className="flex items-center text-green-300 mb-2">
+                    <Leaf className="w-4 h-4 mr-2 text-green-300" />
+                    <span className="font-medium">{currentLanguage === 'it' ? 'Carbon Farming' : 'Carbon Farming'}</span>
+                  </div>
+                  <p className="text-sm text-green-200">
+                    {!isReadyForProjects() && (
+                      <span className="text-red-300 font-semibold">
+                        {currentLanguage === 'it' ? '⚠️ Completa tutti i dati prima' : '⚠️ Complete all data first'}
+                      </span>
+                    )}
+                    {isReadyForProjects() && (
+                      currentLanguage === 'it' ? 'Crea progetto agricoltura/forestazione' : 'Create agriculture/forestation project'
+                    )}
+                  </p>
+                </button>
+                <button 
+                  onClick={() => {
+                    console.log('Navigating to documents:', `/companies/${id}/documents`);
+                    navigate(`/companies/${id}/documents`);
+                  }}
+                  className="bg-black/20 hover:bg-black/30 p-4 rounded-xl border border-white/40 hover:border-white/60 text-left transition-all duration-300 hover:shadow-xl cursor-pointer backdrop-blur-md text-white"
+                >
+                  <div className="flex items-center text-orange-300 mb-2">
+                    <FileText className="w-4 h-4 mr-2 text-orange-300" />
+                    <span className="font-medium">{t('contractsCertificates')}</span>
+                  </div>
+                  <p className="text-sm text-orange-200">{t('accessCompanyDocuments')}</p>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Content */}
+        <div className="p-6 space-y-6">
+          {/* Company Setup Progress Wizard - REMOVED */}
+
+
+
+
+          {/* Renewable Energy Projects Section - Sophisticated Green Theme */}
+          {renewableEnergyProjects.length > 0 && (
+            <div className="bg-white rounded-xl shadow-lg border border-emerald-200/30 p-6">
+              <div className="flex items-center space-x-3 mb-4">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-100 to-blue-50 flex items-center justify-center">
+                  <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                </div>
+                <h3 className="text-lg font-semibold text-emerald-800">
+                  {currentLanguage === 'it' ? 'Progetti Energia Rinnovabile' : 'Renewable Energy Projects'}
+                </h3>
+                <Badge className="bg-emerald-500 text-white">
+                  {renewableEnergyProjects.length}
+                </Badge>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {renewableEnergyProjects.map((project: any) => (
+                  <div 
+                    key={project.id} 
+                    className="bg-white p-4 rounded-lg border border-emerald-200/30 hover:shadow-md transition-all duration-300"
+                  >
+                    {/* CERTIFICATE SECTION - RENEWABLE ENERGY */}
+                    <div className={`mb-4 p-3 rounded-lg border ${project.paymentStatus === 'paid' ? 'bg-gradient-to-r from-emerald-50 to-green-25 border-emerald-200/50' : 'bg-gradient-to-r from-red-50 to-orange-25 border-red-200/50'}`}>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-3">
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${project.paymentStatus === 'paid' ? 'bg-emerald-100' : 'bg-red-100'}`}>
+                            <svg className={`w-4 h-4 ${project.paymentStatus === 'paid' ? 'text-blue-600' : 'text-blue-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                            </svg>
+                          </div>
+                          <div>
+                            <h5 className={`text-sm font-semibold ${project.paymentStatus === 'paid' ? 'text-emerald-800' : 'text-red-800'}`}>
+                              {currentLanguage === 'it' ? 'Certificazione Conformità' : 'Conformity Certificate'}
+                            </h5>
+                            <div className="flex items-center space-x-2 mt-1">
+                              {(project.paymentStatus === 'paid' || project.paymentStatus === 'received') ? (
+                                <>
+                                  <CheckCircle className="w-3 h-3 text-emerald-600" />
+                                  <span className="text-xs font-medium text-emerald-700">
+                                    {currentLanguage === 'it' ? 'ATTIVO' : 'ACTIVE'}
+                                  </span>
+                                </>
+                              ) : project.paymentStatus === 'awaiting' ? (
+                                <>
+                                  <svg className="w-3 h-3 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                  </svg>
+                                  <span className="text-xs font-bold text-yellow-600">
+                                    {currentLanguage === 'it' ? 'IN ATTESA DI PAGAMENTO' : 'AWAITING PAYMENT'}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <svg className="w-3 h-3 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                  </svg>
+                                  <span className="text-xs font-bold text-red-600">
+                                    {currentLanguage === 'it' ? 'PROVISORIO' : 'PROVISIONAL'}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <Dialog>
+                          <DialogTrigger asChild>
+                            <Button size="sm" variant="outline" className={`text-xs ${project.paymentStatus === 'paid' ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50' : 'border-red-300 text-red-700 hover:bg-red-50'}`}>
+                              <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                              </svg>
+                              {currentLanguage === 'it' ? 'Visualizza' : 'View'}
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+                            <DialogHeader>
+                              <DialogTitle className="flex items-center space-x-2">
+                                <svg className="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                                </svg>
+                                <span>{currentLanguage === 'it' ? 'Certificazione Progetto' : 'Project Certification'} {project.projectId}</span>
+                              </DialogTitle>
+                            </DialogHeader>
+                            
+                            {/* PROFESSIONAL CERTIFICATE - RENEWABLE ENERGY */}
+                            <div className="bg-white p-8 space-y-6 print:shadow-none print:p-6">
+                              {/* Professional Header */}
+                              <div className={`text-center border-b-2 pb-6 ${project.paymentStatus === 'paid' ? 'border-blue-600' : 'border-blue-600'}`}>
+                                <div className="flex justify-center mb-6">
+                                  <img 
+                                    src={fagriLogo} 
+                                    alt="FAGRI DIGITAL" 
+                                    className="h-48 w-auto object-contain"
+                                  />
+                                </div>
+                                <h1 className="text-3xl font-bold text-gray-800 mb-3">{currentLanguage === 'it' ? 'CERTIFICAZIONE DI CONFORMITÀ' : 'CERTIFICATE OF CONFORMITY'}</h1>
+                                <div className={`border border-${project.paymentStatus === 'paid' ? 'emerald' : 'red'}-200 rounded-lg p-4 inline-block ${project.paymentStatus === 'paid' ? 'bg-emerald-50' : 'bg-red-50'}`}>
+                                  <p className={`text-lg font-semibold ${project.paymentStatus === 'paid' ? 'text-emerald-800' : 'text-red-800'}`}>{currentLanguage === 'it' ? 'Progetto N°' : 'Project No.'} {project.projectId}</p>
+                                  <p className={`text-sm ${project.paymentStatus === 'paid' ? 'text-blue-600' : 'text-blue-600'}`}>Standard EUFD2025-001</p>
+                                </div>
+                              </div>
+
+                              {/* Project Details Section */}
+                              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 mb-6">
+                                <h3 className="text-lg font-bold text-gray-800 mb-4">{currentLanguage === 'it' ? 'Dettagli Progetto' : 'Project Details'}</h3>
+                                <div className="grid grid-cols-2 gap-4 text-sm">
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Tipo Impianto:' : 'Plant Type:'}</p>
+                                    <p className="text-gray-800 capitalize">{project.plantType?.replace('_', ' ') || 'N/A'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Potenza Installata:' : 'Installed Power:'}</p>
+                                    <p className="text-gray-800">{project.plantPowerKw || 'N/A'} kW</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Durata Progetto:' : 'Project Duration:'}</p>
+                                    <p className="text-gray-800">{project.projectDurationYears || 'N/A'} {currentLanguage === 'it' ? 'anni' : 'years'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Ubicazione:' : 'Location:'}</p>
+                                    <p className="text-gray-800">{company.city}, {company.province}</p>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Certificate Body */}
+                              <div className="space-y-4 text-sm leading-relaxed">
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la Direttiva UE N°2024/3012 sui sistemi di energia rinnovabile' : 'the EU Directive N°2024/3012 on renewable energy systems'};</p>
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'lo Standard EUFD2025-001 di FAGRI DIGITAL per la certificazione di progetti energetici sostenibili' : 'the EUFD2025-001 Standard of FAGRI DIGITAL for certification of sustainable energy projects'};</p>
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la documentazione tecnica presentata per il progetto di energia rinnovabile' : 'the technical documentation submitted for the renewable energy project'};</p>
+                                
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? `la domanda di certificazione trasmessa dal sig. ` : `the certification request submitted by Mr. `}<strong>{company.representativeFirstName} {company.representativeLastName}</strong> {currentLanguage === 'it' ? 'codice fiscale' : 'tax code'} <strong>{company.representativeCodiceFiscale}</strong> {currentLanguage === 'it' ? 'in qualità di rappresentante legale della società' : 'as legal representative of the company'} <strong>{company.companyName}</strong> {currentLanguage === 'it' ? 'con partita IVA' : 'with VAT number'} <strong>{company.partitaIva}</strong>, {currentLanguage === 'it' ? 'presentata tramite piattaforma digitale in data' : 'submitted via digital platform on'} <strong>{project.createdAt ? new Date(project.createdAt).toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB') : '__________'}</strong> {currentLanguage === 'it' ? 'con codice di identificazione progetto N°' : 'with project identification code No.'} <strong>{project.projectId}</strong>;</p>
+                                
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la validazione tecnica del progetto e il rispetto dei parametri di sostenibilità ambientale' : 'the technical validation of the project and compliance with environmental sustainability parameters'};</p>
+                                
+                                <div className={`text-center py-6 my-6 border rounded-lg ${project.paymentStatus === 'paid' ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                                  <p className={`font-bold text-xl ${project.paymentStatus === 'paid' ? 'text-emerald-800' : 'text-red-800'}`}>
+                                    {project.paymentStatus === 'paid' 
+                                      ? (currentLanguage === 'it' ? 'SI CERTIFICA' : 'IT IS CERTIFIED') 
+                                      : (currentLanguage === 'it' ? 'SI CERTIFICA PROVVISORIAMENTE' : 'IT IS PROVISIONALLY CERTIFIED')}
+                                  </p>
+                                </div>
+                                
+                                <p className={`text-base font-medium border-l-4 pl-4 p-4 rounded ${project.paymentStatus === 'paid' ? 'border-emerald-500 bg-emerald-50' : 'border-red-500 bg-red-50'}`}>
+                                  {currentLanguage === 'it' 
+                                    ? <>Che il progetto di <strong>energia rinnovabile</strong> con codice di identificazione N° <strong>{project.projectId}</strong>, tipologia <strong>{project.plantType?.replace('_', ' ') || 'N/A'}</strong> da <strong>{project.plantPowerKw || 'N/A'} kW</strong>, della durata di <strong>{project.projectDurationYears || 'N/A'} anni</strong>, è <strong>conforme allo standard EUFD2025-001</strong> di FAGRI DIGITAL e rispetta tutti i requisiti tecnici e normativi per la produzione di energia sostenibile.</>
+                                    : <>That the <strong>renewable energy</strong> project with identification code No. <strong>{project.projectId}</strong>, type <strong>{project.plantType?.replace('_', ' ') || 'N/A'}</strong> of <strong>{project.plantPowerKw || 'N/A'} kW</strong>, for a duration of <strong>{project.projectDurationYears || 'N/A'} years</strong>, is <strong>compliant with the EUFD2025-001 standard</strong> of FAGRI DIGITAL and meets all technical and regulatory requirements for sustainable energy production.</>}
+                                </p>
+                                
+                                {project.paymentStatus !== 'paid' && (
+                                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-center my-6">
+                                    <p className="text-blue-800 font-bold text-lg">⚠ {currentLanguage === 'it' ? 'CERTIFICAZIONE PROVVISORIA' : 'PROVISIONAL CERTIFICATION'}</p>
+                                    <p className="text-blue-600 text-sm mt-2">{currentLanguage === 'it' ? 'Questa certificazione diventerà ufficiale dopo il completamento del pagamento delle tasse di certificazione.' : 'This certification will become official after completing the payment of certification fees.'}</p>
+                                  </div>
+                                )}
+                                
+                                <div className="pt-8 space-y-6">
+                                  <div className="text-sm text-gray-600 text-center">
+                                    <p>{currentLanguage === 'it' ? 'Roma, lì' : 'Rome,'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}</p>
+                                  </div>
+                                  
+                                  {/* Authorized Digital Signatures - Beautiful Professional Design */}
+                                  {project.paymentStatus === 'paid' && (
+                                    <>
+                                      <div className="mt-8 mb-4">
+                                        <h3 className="flex items-center gap-2 text-base font-bold text-gray-800">
+                                          <Shield className="w-5 h-5 text-blue-600" />
+                                          {currentLanguage === 'it' ? 'Firme Digitali Autorizzate' : 'Authorized Digital Signatures'}
+                                        </h3>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-6">
+                                        {/* Marco Loi Signature Card */}
+                                        <div className="bg-gradient-to-br from-emerald-50 to-emerald-100 border border-emerald-200 rounded-lg p-4">
+                                          <div className="flex items-start space-x-3">
+                                            <div className="w-12 h-12 bg-emerald-600 rounded-full flex items-center justify-center flex-shrink-0">
+                                              <span className="text-white font-bold text-lg">ML</span>
+                                            </div>
+                                            <div className="flex-1">
+                                              <div className="font-bold text-emerald-900">Marco Loi</div>
+                                              <div className="text-sm text-emerald-700 mb-2">Managing Director</div>
+                                              <div className="text-xs text-emerald-600 space-y-1">
+                                                <div>
+                                                  {currentLanguage === 'it' ? 'Firmato:' : 'Signed:'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                                                </div>
+                                                <div className="font-mono bg-emerald-200 px-2 py-1 rounded text-emerald-800 inline-block">
+                                                  Hash ID: ML-918187
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        
+                                        {/* Stella La Porta Signature Card */}
+                                        <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-4">
+                                          <div className="flex items-start space-x-3">
+                                            <div className="w-12 h-12 bg-blue-600 rounded-full flex items-center justify-center flex-shrink-0">
+                                              <span className="text-white font-bold text-lg">SLP</span>
+                                            </div>
+                                            <div className="flex-1">
+                                              <div className="font-bold text-blue-900">Stella La Porta</div>
+                                              <div className="text-sm text-blue-700 mb-2">Head of Fagri Digital Administration</div>
+                                              <div className="text-xs text-blue-600 space-y-1">
+                                                <div>
+                                                  {currentLanguage === 'it' ? 'Firmato:' : 'Signed:'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                                                </div>
+                                                <div className="font-mono bg-blue-200 px-2 py-1 rounded text-blue-800 inline-block">
+                                                  Hash ID: SLP-918187
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Professional Footer */}
+                              <div className={`border-t-2 pt-4 text-center text-xs text-gray-600 bg-gray-50 p-4 rounded ${project.paymentStatus === 'paid' ? 'border-blue-600' : 'border-blue-600'}`}>
+                                <div className="flex items-center justify-center space-x-8">
+                                  <div>
+                                    <p className="font-semibold">FAGRI DIGITAL SRL</p>
+                                    <p>Via Isonzo n. 38 – 00198 Roma</p>
+                                  </div>
+                                  <div>
+                                    <p>E-mail: administration@fagri.digital</p>
+                                    <p>PEC: fagridigital@legalmail.it</p>
+                                  </div>
+                                </div>
+                                <p className={`mt-2 font-medium ${project.paymentStatus === 'paid' ? 'text-blue-600' : 'text-blue-600'}`}>
+                                  {currentLanguage === 'it' ? 'Certificazione' : 'Certification'} EUFD2025-001 - Sustainable Energy Solutions {(project.paymentStatus !== 'paid') ? (currentLanguage === 'it' ? '(PROVVISORIA)' : '(PROVISIONAL)') : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                      </div>
+                    </div>
+
+                    {/* PROJECT DETAILS */}
+                    <div className="flex items-center justify-between mb-3">
+                      <Badge className={
+                        project.paymentStatus === 'paid' ? 'bg-green-500 text-white' :
+                        project.status === 'under_review' ? 'bg-blue-500 text-white' :
+                        project.status === 'submitted' ? 'bg-yellow-500 text-white' :
+                        'bg-gray-500 text-white'
+                      }>
+                        {project.paymentStatus === 'paid' ? (currentLanguage === 'it' ? 'Approvato' : 'Approved') :
+                         project.status === 'under_review' ? (currentLanguage === 'it' ? 'In Revisione' : 'Under Review') :
+                         project.status === 'submitted' ? (currentLanguage === 'it' ? 'Inviato' : 'Submitted') :
+                         (currentLanguage === 'it' ? 'Bozza' : 'Draft')}
+                      </Badge>
+                      <span className="text-xs text-emerald-600 font-mono">{project.projectId}</span>
+                    </div>
+                    <div className="space-y-2">
+                      <h4 className="font-semibold text-blue-800">
+                        {getPlantTypeLabel(project.plantType, currentLanguage, false) || 'N/A'}
+                      </h4>
+                      
+                      {/* 1. KW Power */}
+                      <div className="flex items-center text-sm text-blue-600">
+                        <svg className="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                        </svg>
+                        {project.plantPowerKw} kW
+                      </div>
+                      
+                      {/* 2. Location */}
+                      <div className="flex items-center text-sm text-blue-600">
+                        <MapPin className="w-4 h-4 mr-1" />
+                        {project.siteLocation || (currentLanguage === 'it' ? 'Posizione TBD' : 'Location TBD')}
+                      </div>
+                      
+                      {/* 3. Duration */}
+                      <div className="flex items-center text-sm text-blue-600">
+                        <Calendar className="w-4 h-4 mr-1" />
+                        {project.projectDurationYears} {currentLanguage === 'it' ? 'anni' : 'years'}
+                      </div>
+                      
+                      {/* 4. CO2 Savings */}
+                      {(project.co2SavingsPerYear || project.plantPowerKw) && (
+                        <div className="p-2 bg-blue-50 rounded text-sm">
+                          <span className="text-blue-700">CO₂: </span>
+                          <span className="font-semibold text-blue-800">
+                            {project.co2SavingsPerYear || Math.round((project.plantPowerKw * (project.plantType === 'biomasse' ? 8000 : project.plantType === 'eolico' ? 4000 : project.plantType === 'solare_fotovoltaico' ? 1500 : project.plantType === 'idroelettrico' ? 8000 : 2250) * 0.53) / 1000 * 0.93)} {currentLanguage === 'it' ? 't/anno' : 't/year'}
+                          </span>
+                        </div>
+                      )}
+                      
+                      {/* 5. Creation Date */}
+                      <div className="text-xs text-gray-500 mt-2">
+                        {currentLanguage === 'it' ? 'Creato:' : 'Created:'} {new Date(project.createdAt).toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-3 border-t border-emerald-100 space-y-2">
+                      {/* PRIMARY: Enter Project Button */}
+                      <Button
+                        onClick={() => navigate(`/companies/${id}/renewable-energy-projects/${project.projectId}`)}
+                        className="w-full bg-slate-700 hover:bg-slate-800 text-white font-semibold py-3 rounded-lg shadow-sm"
+                        data-testid={`button-enter-project-${project.projectId}`}
+                      >
+                        <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+                        </svg>
+                        {currentLanguage === 'it' ? 'Entra nel Progetto' : 'Enter Project'}
+                      </Button>
+                      
+                      {/* SECONDARY: Payment Management Button */}
+                      <Button
+                        onClick={() => navigate(`/project-invoice/${project.projectId}`)}
+                        className="w-full bg-slate-500 hover:bg-slate-600 text-white text-sm py-2 rounded-lg shadow-sm"
+                        variant="outline"
+                        data-testid={`button-payment-project-${project.projectId}`}
+                      >
+                        <CreditCard className="w-3 h-3 mr-1.5" />
+                        {currentLanguage === 'it' ? 'Gestione Pagamenti' : 'Payment Management'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Carbon Farming Projects - Simple List */}
+          {carbonFarmingProjects.length > 0 && (
+            <div className="bg-white rounded-xl shadow-lg border border-emerald-200/30 overflow-hidden">
+              <div className="p-6">
+                <div className="flex items-center space-x-3 mb-4">
+                  <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-green-100 to-emerald-50 flex items-center justify-center">
+                    <Leaf className="w-4 h-4 text-emerald-600" />
+                  </div>
+                  <h3 className="text-lg font-semibold text-emerald-800">
+                    {currentLanguage === 'it' ? 'Progetti Carbon Farming' : 'Carbon Farming Projects'}
+                  </h3>
+                  <Badge className="bg-emerald-500 text-white">
+                    {carbonFarmingProjects.length}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {carbonFarmingProjects.map((project: any) => (
+                  <div 
+                    key={project.id} 
+                    className="bg-white p-4 rounded-lg border border-emerald-200/30 hover:shadow-md transition-all duration-300"
+                  >
+                    {/* CERTIFICATE SECTION - CARBON FARMING */}
+                    <div className={`mb-4 p-3 rounded-lg border ${project.paymentStatus === 'paid' ? 'bg-gradient-to-r from-emerald-50 to-green-25 border-emerald-200/50' : 'bg-gradient-to-r from-red-50 to-orange-25 border-red-200/50'}`}>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-3">
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${project.paymentStatus === 'paid' ? 'bg-emerald-100' : 'bg-red-100'}`}>
+                            <svg className={`w-4 h-4 ${project.paymentStatus === 'paid' ? 'text-blue-600' : 'text-blue-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                            </svg>
+                          </div>
+                          <div>
+                            <h5 className={`text-sm font-semibold ${project.paymentStatus === 'paid' ? 'text-emerald-800' : 'text-red-800'}`}>
+                              {currentLanguage === 'it' ? 'Certificazione Conformità' : 'Conformity Certificate'}
+                            </h5>
+                            <div className="flex items-center space-x-2 mt-1">
+                              {(project.paymentStatus === 'paid' || project.paymentStatus === 'received') ? (
+                                <>
+                                  <CheckCircle className="w-3 h-3 text-emerald-600" />
+                                  <span className="text-xs font-medium text-emerald-700">
+                                    {currentLanguage === 'it' ? 'ATTIVO' : 'ACTIVE'}
+                                  </span>
+                                </>
+                              ) : project.paymentStatus === 'awaiting' ? (
+                                <>
+                                  <svg className="w-3 h-3 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                  </svg>
+                                  <span className="text-xs font-bold text-yellow-600">
+                                    {currentLanguage === 'it' ? 'IN ATTESA DI PAGAMENTO' : 'AWAITING PAYMENT'}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <svg className="w-3 h-3 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                  </svg>
+                                  <span className="text-xs font-bold text-red-600">
+                                    {currentLanguage === 'it' ? 'PROVISORIO' : 'PROVISIONAL'}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <Dialog>
+                          <DialogTrigger asChild>
+                            <Button size="sm" variant="outline" className={`text-xs ${project.paymentStatus === 'paid' ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50' : 'border-red-300 text-red-700 hover:bg-red-50'}`}>
+                              <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                              </svg>
+                              {currentLanguage === 'it' ? 'Visualizza' : 'View'}
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+                            <DialogHeader>
+                              <DialogTitle className="flex items-center space-x-2">
+                                <Leaf className="w-5 h-5 text-amber-700" />
+                                <span>{currentLanguage === 'it' ? 'Certificazione Carbon Farming' : 'Carbon Farming Certification'} {project.projectId}</span>
+                              </DialogTitle>
+                            </DialogHeader>
+                            
+                            {/* PROFESSIONAL CERTIFICATE - CARBON FARMING */}
+                            <div className="bg-white p-8 space-y-6 print:shadow-none print:p-6">
+                              {/* Professional Header */}
+                              <div className={`text-center border-b-2 pb-6 ${project.paymentStatus === 'paid' ? 'border-amber-600' : 'border-red-600'}`}>
+                                <div className="flex justify-center mb-6">
+                                  <img 
+                                    src={fagriLogo} 
+                                    alt="FAGRI DIGITAL" 
+                                    className="h-48 w-auto object-contain"
+                                  />
+                                </div>
+                                <h1 className="text-3xl font-bold text-gray-800 mb-3">{currentLanguage === 'it' ? 'CERTIFICAZIONE DI CONFORMITÀ' : 'CERTIFICATE OF CONFORMITY'}</h1>
+                                <div className={`border border-${project.paymentStatus === 'paid' ? 'amber' : 'red'}-200 rounded-lg p-4 inline-block ${project.paymentStatus === 'paid' ? 'bg-amber-50' : 'bg-red-50'}`}>
+                                  <p className={`text-lg font-semibold ${project.paymentStatus === 'paid' ? 'text-amber-800' : 'text-red-800'}`}>{currentLanguage === 'it' ? 'Progetto N°' : 'Project No.'} {project.projectId}</p>
+                                  <p className={`text-sm ${project.paymentStatus === 'paid' ? 'text-amber-600' : 'text-red-600'}`}>Standard EUFD2025-001 - Carbon Farming</p>
+                                </div>
+                              </div>
+
+                              {/* Project Details Section */}
+                              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 mb-6">
+                                <h3 className="text-lg font-bold text-gray-800 mb-4">{currentLanguage === 'it' ? 'Dettagli Progetto Carbon Farming' : 'Carbon Farming Project Details'}</h3>
+                                <div className="grid grid-cols-2 gap-4 text-sm">
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Nome Progetto:' : 'Project Name:'}</p>
+                                    <p className="text-gray-800">{project.projectName || 'N/A'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Superficie:' : 'Surface Area:'}</p>
+                                    <p className="text-gray-800">{project.totalSurfaceHa || 'N/A'} Ha</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'CO₂ Assorbimento:' : 'CO₂ Absorption:'}</p>
+                                    <p className="text-gray-800">{project.annualCO2Absorption || 'N/A'} {currentLanguage === 'it' ? 't/anno' : 't/year'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Durata Progetto:' : 'Project Duration:'}</p>
+                                    <p className="text-gray-800">{project.projectDurationYears || 'N/A'} {currentLanguage === 'it' ? 'anni' : 'years'}</p>
+                                  </div>
+                                  <div>
+                                    <p className="font-semibold text-gray-600">{currentLanguage === 'it' ? 'Ubicazione:' : 'Location:'}</p>
+                                    <p className="text-gray-800">{project.projectLocation || company.city + ', ' + company.province}</p>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Certificate Body */}
+                              <div className="space-y-4 text-sm leading-relaxed">
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la Direttiva UE N°2024/3012 sui sistemi di Carbon Farming e forestazione sostenibile' : 'the EU Directive N°2024/3012 on Carbon Farming and sustainable forestation systems'};</p>
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'lo Standard EUFD2025-001 di FAGRI DIGITAL per la certificazione di progetti di cattura e sequestro carbonio' : 'the EUFD2025-001 Standard of FAGRI DIGITAL for certification of carbon capture and sequestration projects'};</p>
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la documentazione tecnica e agronomica presentata per il progetto di Carbon Farming' : 'the technical and agronomic documentation submitted for the Carbon Farming project'};</p>
+                                
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? `la domanda di certificazione trasmessa dal sig. ` : `the certification request submitted by Mr. `}<strong>{company.representativeFirstName} {company.representativeLastName}</strong> {currentLanguage === 'it' ? 'codice fiscale' : 'tax code'} <strong>{company.representativeCodiceFiscale}</strong> {currentLanguage === 'it' ? 'in qualità di rappresentante legale della società' : 'as legal representative of the company'} <strong>{company.companyName}</strong> {currentLanguage === 'it' ? 'con partita IVA' : 'with VAT number'} <strong>{company.partitaIva}</strong>, {currentLanguage === 'it' ? 'presentata tramite piattaforma digitale in data' : 'submitted via digital platform on'} <strong>{project.createdAt ? new Date(project.createdAt).toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB') : '__________'}</strong> {currentLanguage === 'it' ? 'con codice di identificazione progetto N°' : 'with project identification code No.'} <strong>{project.projectId}</strong>;</p>
+                                
+                                <p><strong>{currentLanguage === 'it' ? 'Vista' : 'Given'}</strong> {currentLanguage === 'it' ? 'la validazione tecnica del progetto e il rispetto dei parametri di sostenibilità ambientale e agricola' : 'the technical validation of the project and compliance with environmental and agricultural sustainability parameters'};</p>
+                                
+                                <div className={`text-center py-6 my-6 border rounded-lg ${project.paymentStatus === 'paid' ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200'}`}>
+                                  <p className={`font-bold text-xl ${project.paymentStatus === 'paid' ? 'text-amber-800' : 'text-red-800'}`}>
+                                    {project.paymentStatus === 'paid' 
+                                      ? (currentLanguage === 'it' ? 'SI CERTIFICA' : 'IT IS CERTIFIED') 
+                                      : (currentLanguage === 'it' ? 'SI CERTIFICA PROVVISORIAMENTE' : 'IT IS PROVISIONALLY CERTIFIED')}
+                                  </p>
+                                </div>
+                                
+                                <p className={`text-base font-medium border-l-4 pl-4 p-4 rounded ${project.paymentStatus === 'paid' ? 'border-amber-500 bg-amber-50' : 'border-red-500 bg-red-50'}`}>
+                                  {currentLanguage === 'it' 
+                                    ? <>Che il progetto di <strong>Carbon Farming</strong> con codice di identificazione N° <strong>{project.projectId}</strong>, denominato <strong>"{project.projectName}"</strong>, superficie di <strong>{project.totalSurfaceHa || 'N/A'} Ha</strong>, capacità di assorbimento CO₂ di <strong>{project.annualCO2Absorption || 'N/A'} t/anno</strong>, della durata di <strong>{project.projectDurationYears || 'N/A'} anni</strong>, è <strong>conforme allo standard EUFD2025-001</strong> di FAGRI DIGITAL e rispetta tutti i requisiti tecnici e normativi per la cattura e il sequestro del carbonio.</>
+                                    : <>That the <strong>Carbon Farming</strong> project with identification code No. <strong>{project.projectId}</strong>, named <strong>"{project.projectName}"</strong>, surface area of <strong>{project.totalSurfaceHa || 'N/A'} Ha</strong>, CO₂ absorption capacity of <strong>{project.annualCO2Absorption || 'N/A'} t/year</strong>, for a duration of <strong>{project.projectDurationYears || 'N/A'} years</strong>, is <strong>compliant with the EUFD2025-001 standard</strong> of FAGRI DIGITAL and meets all technical and regulatory requirements for carbon capture and sequestration.</>}
+                                </p>
+                                
+                                {project.paymentStatus !== 'paid' && (
+                                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-center my-6">
+                                    <p className="text-blue-800 font-bold text-lg">⚠ {currentLanguage === 'it' ? 'CERTIFICAZIONE PROVVISORIA' : 'PROVISIONAL CERTIFICATION'}</p>
+                                    <p className="text-blue-600 text-sm mt-2">{currentLanguage === 'it' ? 'Questa certificazione diventerà ufficiale dopo il completamento del pagamento delle tasse di certificazione.' : 'This certification will become official after completing the payment of certification fees.'}</p>
+                                  </div>
+                                )}
+                                
+                                <div className="pt-8 space-y-6">
+                                  <div className="text-sm text-gray-600 text-center">
+                                    <p>{currentLanguage === 'it' ? 'Roma, lì' : 'Rome,'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}</p>
+                                  </div>
+                                  
+                                  {/* Authorized Digital Signatures - Beautiful Professional Design */}
+                                  {project.paymentStatus === 'paid' && (
+                                    <>
+                                      <div className="mt-8 mb-4">
+                                        <h3 className="flex items-center gap-2 text-base font-bold text-gray-800">
+                                          <Shield className="w-5 h-5 text-blue-600" />
+                                          {currentLanguage === 'it' ? 'Firme Digitali Autorizzate' : 'Authorized Digital Signatures'}
+                                        </h3>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-6">
+                                        {/* Marco Loi Signature Card */}
+                                        <div className="bg-gradient-to-br from-emerald-50 to-emerald-100 border border-emerald-200 rounded-lg p-4">
+                                          <div className="flex items-start space-x-3">
+                                            <div className="w-12 h-12 bg-emerald-600 rounded-full flex items-center justify-center flex-shrink-0">
+                                              <span className="text-white font-bold text-lg">ML</span>
+                                            </div>
+                                            <div className="flex-1">
+                                              <div className="font-bold text-emerald-900">Marco Loi</div>
+                                              <div className="text-sm text-emerald-700 mb-2">Managing Director</div>
+                                              <div className="text-xs text-emerald-600 space-y-1">
+                                                <div>
+                                                  {currentLanguage === 'it' ? 'Firmato:' : 'Signed:'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                                                </div>
+                                                <div className="font-mono bg-emerald-200 px-2 py-1 rounded text-emerald-800 inline-block">
+                                                  Hash ID: ML-918187
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        
+                                        {/* Stella La Porta Signature Card */}
+                                        <div className="bg-gradient-to-br from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-4">
+                                          <div className="flex items-start space-x-3">
+                                            <div className="w-12 h-12 bg-blue-600 rounded-full flex items-center justify-center flex-shrink-0">
+                                              <span className="text-white font-bold text-lg">SLP</span>
+                                            </div>
+                                            <div className="flex-1">
+                                              <div className="font-bold text-blue-900">Stella La Porta</div>
+                                              <div className="text-sm text-blue-700 mb-2">Head of Fagri Digital Administration</div>
+                                              <div className="text-xs text-blue-600 space-y-1">
+                                                <div>
+                                                  {currentLanguage === 'it' ? 'Firmato:' : 'Signed:'} {new Date().toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                                                </div>
+                                                <div className="font-mono bg-blue-200 px-2 py-1 rounded text-blue-800 inline-block">
+                                                  Hash ID: SLP-918187
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Professional Footer */}
+                              <div className={`border-t-2 pt-4 text-center text-xs text-gray-600 bg-gray-50 p-4 rounded ${project.paymentStatus === 'paid' ? 'border-amber-600' : 'border-red-600'}`}>
+                                <div className="flex items-center justify-center space-x-8">
+                                  <div>
+                                    <p className="font-semibold">FAGRI DIGITAL SRL</p>
+                                    <p>Via Isonzo n. 38 – 00198 Roma</p>
+                                  </div>
+                                  <div>
+                                    <p>E-mail: administration@fagri.digital</p>
+                                    <p>PEC: fagridigital@legalmail.it</p>
+                                  </div>
+                                </div>
+                                <p className={`mt-2 font-medium ${project.paymentStatus === 'paid' ? 'text-amber-600' : 'text-red-600'}`}>
+                                  {currentLanguage === 'it' ? 'Certificazione' : 'Certification'} EUFD2025-001 - Carbon Farming Solutions {(project.paymentStatus !== 'paid') ? (currentLanguage === 'it' ? '(PROVVISORIA)' : '(PROVISIONAL)') : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                      </div>
+                    </div>
+
+                    {/* CARBON FARMING PROJECT DETAILS */}
+                    <div className="flex items-center justify-between mb-3">
+                      <Badge className={
+                        project.paymentStatus === 'paid' ? 'bg-green-500 text-white' :
+                        project.status === 'active' ? 'bg-amber-500 text-white' :
+                        project.status === 'submitted' ? 'bg-yellow-500 text-white' :
+                        'bg-gray-500 text-white'
+                      }>
+                        {project.paymentStatus === 'paid' ? (currentLanguage === 'it' ? 'Approvato' : 'Approved') :
+                         project.status === 'active' ? (currentLanguage === 'it' ? 'Attivo' : 'Active') :
+                         project.status === 'submitted' ? (currentLanguage === 'it' ? 'In Revisione' : 'Under Review') :
+                         (currentLanguage === 'it' ? 'Bozza' : 'Draft')}
+                      </Badge>
+                      <span className="text-xs text-emerald-700 font-mono">{project.projectId}</span>
+                    </div>
+                    <div className="space-y-2">
+                      <h4 className="font-semibold text-green-800">
+                        {project.projectName}
+                      </h4>
+                      
+                      {/* 1. Surface (Ha) */}
+                      {project.totalSurfaceHa && (
+                        <div className="flex items-center text-sm text-green-600">
+                          <div className="w-4 h-4 mr-1 flex items-center justify-center">
+                            <Leaf className="w-4 h-4 text-green-600" />
+                          </div>
+                          {project.totalSurfaceHa} Ha
+                        </div>
+                      )}
+                      
+                      {/* 2. Location */}
+                      <div className="flex items-center text-sm text-green-600">
+                        <MapPin className="w-4 h-4 mr-1" />
+                        {project.projectLocation}
+                      </div>
+                      
+                      {/* 3. Duration */}
+                      <div className="flex items-center text-sm text-green-600">
+                        <Calendar className="w-4 h-4 mr-1" />
+                        {project.projectDurationYears} {currentLanguage === 'it' ? 'anni' : 'years'}
+                      </div>
+                      
+                      {/* 4. CO2 Absorption */}
+                      {project.annualCO2Absorption && (
+                        <div className="p-2 bg-green-50 rounded text-sm">
+                          <span className="text-green-700">CO₂: </span>
+                          <span className="font-semibold text-green-800">
+                            {project.annualCO2Absorption} t/anno
+                          </span>
+                        </div>
+                      )}
+                      
+                      {/* 5. Creation Date */}
+                      <div className="text-xs text-gray-500 mt-2">
+                        {currentLanguage === 'it' ? 'Creato:' : 'Created:'} {new Date(project.createdAt).toLocaleDateString(currentLanguage === 'it' ? 'it-IT' : 'en-GB')}
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-3 border-t border-emerald-100 space-y-2">
+                      {/* PRIMARY: Enter Project Button */}
+                      <Button
+                        onClick={() => navigate(`/companies/${id}/carbon-farming-projects/${project.projectId}`)}
+                        className="w-full bg-slate-700 hover:bg-slate-800 text-white font-semibold py-3 rounded-lg shadow-sm"
+                        data-testid={`button-enter-carbon-project-${project.projectId}`}
+                      >
+                        <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
+                        </svg>
+                        {currentLanguage === 'it' ? 'Entra nel Progetto' : 'Enter Project'}
+                      </Button>
+                      
+                      {/* SECONDARY: Payment Management Button */}
+                      <Button
+                        onClick={() => navigate(`/project-invoice/${project.projectId}`)}
+                        className="w-full bg-slate-500 hover:bg-slate-600 text-white text-sm py-2 rounded-lg shadow-sm"
+                        variant="outline"
+                        data-testid={`button-payment-carbon-project-${project.projectId}`}
+                      >
+                        <CreditCard className="w-3 h-3 mr-1.5" />
+                        {currentLanguage === 'it' ? 'Gestione Pagamenti' : 'Payment Management'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Elegant Navigation Tabs with Pastel Design */}
+          <div className="bg-white rounded-xl shadow-lg border border-slate-200/50 p-2">
+            <div className="flex space-x-2 overflow-x-auto scrollbar-hide min-w-0" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[180px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'info' 
+                    ? 'bg-gradient-to-r from-emerald-100 to-emerald-50 text-emerald-800 shadow-sm border border-emerald-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('info')}
+              >
+                <div className="flex items-center">
+                  {company?.assetsLocked ? (
+                    <Shield className={`w-4 h-4 mr-2 ${activeTab === 'info' ? 'text-emerald-600' : 'text-gray-400'}`} />
+                  ) : (
+                    <Building2 className={`w-4 h-4 mr-2 ${activeTab === 'info' ? 'text-emerald-600' : ''}`} />
+                  )}
+                  {t('companyInformation')}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                  {completionStatus.companyInfo && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                </div>
+              </Button>
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[160px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'banking' 
+                    ? 'bg-gradient-to-r from-blue-100 to-blue-50 text-blue-800 shadow-sm border border-blue-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('banking')}
+              >
+                <div className="flex items-center">
+                  {company?.assetsLocked ? (
+                    <Shield className={`w-4 h-4 mr-2 ${activeTab === 'banking' ? 'text-blue-600' : 'text-gray-400'}`} />
+                  ) : (
+                    <CreditCard className={`w-4 h-4 mr-2 ${activeTab === 'banking' ? 'text-blue-600' : ''}`} />
+                  )}
+                  {t('banking')}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                  {completionStatus.banking && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                </div>
+              </Button>
+
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[160px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'assets' 
+                    ? 'bg-gradient-to-r from-purple-100 to-purple-50 text-purple-800 shadow-sm border border-purple-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('assets')}
+              >
+                <div className="flex items-center">
+                  {company?.assetsLocked ? (
+                    <Shield className={`w-4 h-4 mr-2 ${activeTab === 'assets' ? 'text-purple-600' : 'text-gray-400'}`} />
+                  ) : (
+                    <svg className={`w-4 h-4 mr-2 ${activeTab === 'assets' ? 'text-purple-600' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                    </svg>
+                  )}
+                  {t('companyAssets')}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                  {completionStatus.assets && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                </div>
+              </Button>
+
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[160px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'rappresentante' 
+                    ? 'bg-gradient-to-r from-indigo-100 to-indigo-50 text-indigo-800 shadow-sm border border-indigo-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('rappresentante')}
+              >
+                <div className="flex items-center">
+                  <svg className={`w-4 h-4 mr-2 ${activeTab === 'rappresentante' ? 'text-indigo-600' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                  </svg>
+                  {currentLanguage === 'it' ? 'Rappresentante Legale' : 'Legal Representative'}
+                  {completionStatus.rappresentante && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                </div>
+              </Button>
+
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[160px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'mitigation' 
+                    ? 'bg-gradient-to-r from-green-100 to-green-50 text-green-800 shadow-sm border border-green-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('mitigation')}
+              >
+                <div className="flex items-center">
+                  <Shield className={`w-4 h-4 mr-2 ${activeTab === 'mitigation' ? 'text-green-600' : ''}`} />
+                  {currentLanguage === 'it' ? 'Mitigazione' : 'Mitigation'}
+                  {completionStatus.mitigation && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                </div>
+              </Button>
+
+              <Button 
+                variant="ghost"
+                className={`flex-shrink-0 min-w-[160px] rounded-lg transition-all duration-200 ${
+                  activeTab === 'blockchain' 
+                    ? 'bg-gradient-to-r from-purple-100 to-purple-50 text-purple-800 shadow-sm border border-purple-200/50' 
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'
+                }`}
+                onClick={() => setActiveTab('blockchain')}
+              >
+                <div className="flex items-center">
+                  <svg className={`w-4 h-4 mr-2 ${activeTab === 'blockchain' ? 'text-purple-600' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                  </svg>
+                  {currentLanguage === 'it' ? 'Report Blockchain' : 'Blockchain Report'}
+                  {completionStatus.blockchain && (
+                    <CheckCircle className="w-4 h-4 ml-2 text-green-500" />
+                  )}
+                  {company?.assetsLocked && (
+                    <Lock className="w-4 h-4 ml-2 text-blue-500" />
+                  )}
+                </div>
+              </Button>
+
+
+            </div>
+          </div>
+
+          {/* Content Area with UBS Banking Style */}
+          <div className="bg-white rounded-xl shadow-lg border border-slate-200/50 p-8 relative">
+            {/* UBS-Style Orange Accent Bar */}
+            <div className="absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-b from-emerald-400 to-emerald-600 rounded-l-xl"></div>
+            {activeTab === 'info' && (
+              <div className="space-y-8">
+                <div className="flex items-center justify-between pb-4 border-b border-emerald-200/60">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-100 to-emerald-50 flex items-center justify-center">
+                      <Building2 className="w-5 h-5 text-emerald-600" />
+                    </div>
+                    <h3 className="text-xl font-light text-emerald-800">{t('companyInformation')}</h3>
+                  </div>
+                </div>
+                
+                {/* Banking-Style Two-Row Layout */}
+                <div className="space-y-4">
+                  {/* Row 1: Company Identity */}
+                  <div className="grid grid-cols-4 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('companyName')}
+                      </label>
+                      <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.companyName}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('legalForm')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.legalForm}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('vatNumber')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.partitaIva}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('registrationDate')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.createdAt ? new Date(company.createdAt).toLocaleDateString('it-IT') : 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Row 2: Contact & Location */}
+                  <div className="grid grid-cols-4 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('legalRepresentative')}
+                      </label>
+                      <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeFirstName} {company.representativeLastName}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Email Aziendale' : 'Company Email'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.companyEmail}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Telefono Aziendale' : 'Company Phone'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.companyPhone}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        PEC
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.pec}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Row 3: Address Information */}
+                  <div className="grid grid-cols-4 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('address')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.street} {company.streetNumber}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('cityProvince')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.city}, {company.province}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {t('postalCode')}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.postalCode}
+                      </div>
+                    </div>
+                    
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Codice Fiscale' : 'Tax Code'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeCodiceFiscale}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Legal Representative Contact Information */}
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                    <h5 className="text-sm font-semibold text-blue-800 mb-3">
+                      {currentLanguage === 'it' ? 'Dettagli Rappresentante Legale' : 'Legal Representative Details'}
+                    </h5>
+                    <div className="grid grid-cols-2 gap-4 mb-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                          {currentLanguage === 'it' ? 'Nome Completo *' : 'Full Name *'}
+                        </label>
+                        <div className="text-sm text-slate-700 px-3 py-2 bg-white border border-slate-200 rounded shadow-sm">
+                          {company.representativeFirstName && company.representativeLastName ? 
+                            `${company.representativeFirstName} ${company.representativeLastName}` : (
+                            <span className="text-red-500 font-medium">⚠ Campo obbligatorio mancante</span>
+                          )}
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                          {currentLanguage === 'it' ? 'Telefono *' : 'Phone Number *'}
+                        </label>
+                        <div className="text-sm text-slate-700 px-3 py-2 bg-white border border-slate-200 rounded shadow-sm">
+                          {company.representativePhoneNumber ? company.representativePhoneNumber : (
+                            <span className="text-red-500 font-medium">⚠ Campo obbligatorio mancante</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                          {currentLanguage === 'it' ? 'Codice Fiscale *' : 'Tax Code *'}
+                        </label>
+                        <div className="text-sm font-mono text-slate-700 px-3 py-2 bg-white border border-slate-200 rounded shadow-sm">
+                          {company.representativeCodiceFiscale ? company.representativeCodiceFiscale : (
+                            <span className="text-red-500 font-medium">⚠ Campo obbligatorio mancante</span>
+                          )}
+                        </div>
+                      </div>
+                      
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                          {currentLanguage === 'it' ? 'Email Aziendale' : 'Company Email'}
+                        </label>
+                        <div className="text-sm text-slate-700 px-3 py-2 bg-white border border-slate-200 rounded shadow-sm">
+                          {company.companyEmail ? company.companyEmail : (
+                            <span className="text-red-500 font-medium">⚠ Campo obbligatorio mancante</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* EUFD2025-001 COMPLIANCE STATUS SUMMARY */}
+                  <div className="pt-6 border-t border-emerald-200/60">
+                    <div className="bg-gradient-to-br from-slate-50 to-white border border-slate-200 rounded-xl p-6 shadow-sm">
+                      <div className="flex items-center justify-between mb-4">
+                        <div className="flex items-center space-x-3">
+                          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center shadow-lg">
+                            <Shield className="w-5 h-5 text-white" />
+                          </div>
+                          <div>
+                            <h4 className="text-lg font-semibold text-blue-600">{currentLanguage === 'it' ? 'Stato di Conformità' : 'Compliance Status'}</h4>
+                            <p className="text-sm text-slate-600">{t('fagriDigitalEurope')}</p>
+                          </div>
+                        </div>
+                        {/* Compliance Badge */}
+                        {(() => {
+                          // Basic company registration fields
+                          const companyFields = company.companyEmail && company.companyPhone && company.legalRepresentativeName && 
+                                               company.representativeFirstName && company.representativeLastName && 
+                                               company.representativeCodiceFiscale && company.representativePhoneNumber;
+                          
+                          // Check if assets exist (Patrimonio Aziendale)
+                          const hasAssets = simpleAssets && simpleAssets.length > 0;
+                          
+                          // Check if mitigation assessment is completed (all 15 questions + at least 1 YES)
+                          const hasMitigation = mitigationData && 
+                            mitigationData.status === 'completed' && 
+                            mitigationData.responses && 
+                            Object.keys(mitigationData.responses).length === 15 &&
+                            Object.values(mitigationData.responses).some(Boolean);
+                          
+                          // Check if banking information is complete
+                          const hasBanking = company.iban && company.bank;
+                          
+                          // Full compliance requires all four parts
+                          const isFullyCompliant = companyFields && hasBanking && hasAssets && hasMitigation;
+                          
+                          return (
+                            <Badge className={
+                              isFullyCompliant 
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200' 
+                                : 'bg-amber-100 text-amber-800 border-amber-200'
+                            }>
+                              {isFullyCompliant ? `✅ ${t('eufdCompliant')}` : `⚠️ ${t('inProgress')}`}
+                            </Badge>
+                          );
+                        })()}
+                      </div>
+                      
+                      {/* Compliance Progress */}
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                                {currentLanguage === 'it' ? 'Processo di Completamento' : 'Completion Process'}
+                              </label>
+                              <div className="flex items-center">
+                                <div className="flex-1 bg-gray-200 rounded-full h-2 mr-3">
+                                  {(() => {
+                                    // 1. Company registration fields - ALL required fields from schema
+                                    const companyFields = [
+                                      // Company basic info
+                                      company.companyName,
+                                      company.partitaIva,
+                                      company.legalForm,
+                                      company.street,
+                                      company.streetNumber,
+                                      company.city,
+                                      company.postalCode,
+                                      company.province,
+                                      company.country,
+                                      company.companyEmail,
+                                      company.companyPhone,
+                                      company.pec,
+                                      // Legal representative info
+                                      company.legalRepresentativeName,  // "Nome Completo" field
+                                      company.representativeFirstName,
+                                      company.representativeLastName,
+                                      company.representativeCodiceFiscale,
+                                      company.representativeEmail,
+                                      company.representativePhoneNumber
+                                    ].filter(Boolean).length;
+                                    
+                                    // 2. Banking Information - count as 1 if IBAN and bank name exist
+                                    const bankingCompleted = company.iban && company.bank ? 1 : 0;
+                                    
+                                    // 3. Assets (Patrimonio Aziendale) - count as 1 if any assets exist (use simpleAssets)
+                                    const assetsCompleted = simpleAssets && simpleAssets.length > 0 ? 1 : 0;
+                                    
+                                    // 4. Mitigation Assessment - count as 1 if completed with all requirements
+                                    const mitigationCompleted = mitigationData && 
+                                      mitigationData.status === 'completed' && 
+                                      mitigationData.responses && 
+                                      Object.keys(mitigationData.responses).length === 15 &&
+                                      Object.values(mitigationData.responses).some(Boolean) ? 1 : 0;
+                                    
+                                    // Total progress: company fields (max 18) + banking (max 1) + assets (max 1) + mitigation (max 1) = 21 total
+                                    const totalCompleted = companyFields + bankingCompleted + assetsCompleted + mitigationCompleted;
+                                    const maxTotal = 21; // 18 company fields + 1 banking + 1 assets + 1 mitigation
+                                    const percentage = Math.round((totalCompleted / maxTotal) * 100);
+                                    
+                                    return (
+                                      <div 
+                                        className={`h-2 rounded-full transition-all duration-300 ${
+                                          percentage === 100 ? 'bg-emerald-600' : 
+                                          percentage >= 80 ? 'bg-blue-500' :
+                                          percentage >= 60 ? 'bg-amber-500' : 'bg-red-500'
+                                        }`}
+                                        style={{ width: `${percentage}%` }}
+                                      />
+                                    );
+                                  })()}
+                                </div>
+                                <span className="text-sm font-medium">
+                                  {(() => {
+                                    const companyFields = [
+                                      // Company basic info
+                                      company.companyName,
+                                      company.partitaIva,
+                                      company.legalForm,
+                                      company.street,
+                                      company.streetNumber,
+                                      company.city,
+                                      company.postalCode,
+                                      company.province,
+                                      company.country,
+                                      company.companyEmail,
+                                      company.companyPhone,
+                                      company.pec,
+                                      // Legal representative info
+                                      company.legalRepresentativeName,
+                                      company.representativeFirstName,
+                                      company.representativeLastName,
+                                      company.representativeCodiceFiscale,
+                                      company.representativeEmail,
+                                      company.representativePhoneNumber
+                                    ].filter(Boolean).length;
+                                    
+                                    const bankingCompleted = company.iban && company.bank ? 1 : 0;
+                                    const assetsCompleted = simpleAssets && simpleAssets.length > 0 ? 1 : 0;
+                                    const mitigationCompleted = mitigationData && (mitigationData.status === 'completed' || mitigationData.status === 'submitted') ? 1 : 0;
+                                    const totalCompleted = companyFields + bankingCompleted + assetsCompleted + mitigationCompleted;
+                                    
+                                    return `${totalCompleted}/21`;
+                                  })()}
+                                </span>
+                              </div>
+                              <div className="mt-2 text-xs text-slate-500">
+                                {currentLanguage === 'it' ? 'Registrazione: Azienda' : 'Registration: Company'} {(() => {
+                                  const companyFields = [
+                                    // Company basic info
+                                    company.companyName,
+                                    company.partitaIva,
+                                    company.legalForm,
+                                    company.street,
+                                    company.streetNumber,
+                                    company.city,
+                                    company.postalCode,
+                                    company.province,
+                                    company.country,
+                                    company.companyEmail,
+                                    company.companyPhone,
+                                    company.pec,
+                                    // Legal representative info
+                                    company.legalRepresentativeName,
+                                    company.representativeFirstName,
+                                    company.representativeLastName,
+                                    company.representativeCodiceFiscale,
+                                    company.representativeEmail,
+                                    company.representativePhoneNumber
+                                  ].filter(Boolean).length;
+                                  return companyFields === 18 ? '✅' : '❌';
+                                })()}, {currentLanguage === 'it' ? 'Bancario' : 'Banking'}: {company.iban && company.bank ? '✅' : '❌'}, {currentLanguage === 'it' ? 'Patrimoni e Terreni' : 'Assets & Lands'}: {simpleAssets && simpleAssets.length > 0 ? '✅' : '❌'}, {currentLanguage === 'it' ? 'Mitigazione' : 'Mitigation'}: {mitigationData && (mitigationData.status === 'completed' || mitigationData.status === 'submitted') ? '✅' : '❌'}
+                              </div>
+                            </div>
+                            
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                                {t('certificationStatus')}
+                              </label>
+                              <div className="flex items-center space-x-2">
+                                <div className={`w-2 h-2 rounded-full ${
+                                  company.status === 'blockchain_certified' ? 'bg-emerald-500' :
+                                  company.status === 'ready_for_owner_confirmation' ? 'bg-blue-500' :
+                                  company.status === 'assets_completed' ? 'bg-purple-500' :
+                                  'bg-amber-500'
+                                }`}></div>
+                                <span className="text-sm text-slate-700">
+                                  {company.status === 'blockchain_certified' ? t('blockchainCertified') :
+                                   company.status === 'ready_for_owner_confirmation' ? t('readyForConfirmation') :
+                                   company.status === 'assets_completed' ? t('assetsCompleted') :
+                                   company.status === 'registration_confirmed' ? t('registrationConfirmed') :
+                                   t('inProgress')}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      
+                      {/* BLOCKCHAIN IMMUTABILITY NOTICE */}
+                      {company.status === 'blockchain_certified' && (
+                        <div className="pt-4 border-t border-emerald-100">
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
+                            <div className="flex items-center space-x-3">
+                              <Shield className="w-5 h-5 text-slate-600" />
+                              <div>
+                                <div className="text-sm font-medium text-slate-900">
+                                  {currentLanguage === 'it' 
+                                    ? 'Dati Protetti Blockchain' 
+                                    : 'Blockchain Protected Data'
+                                  }
+                                </div>
+                                <div className="text-xs text-slate-600 mt-1">
+                                  {currentLanguage === 'it' 
+                                    ? 'Informazioni aziendali certificate e immutabili. Modifiche richiedono nuova certificazione Fagri Digital.'
+                                    : 'Certified and immutable company information. Changes require new Fagri Digital certification.'
+                                  }
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                </div>
+            )}
+
+            {activeTab === 'banking' && (
+              <div className="space-y-8">
+                <div className="flex items-center space-x-3 pb-4 border-b border-blue-200/60">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-100 to-blue-50 flex items-center justify-center">
+                    <CreditCard className="w-5 h-5 text-blue-600" />
+                  </div>
+                  <h3 className="text-xl font-light text-blue-800">{t('banking')}</h3>
+                </div>
+                
+                {/* REAL Banking Information from Registration Form */}
+                <div className="grid grid-cols-2 gap-6">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                      {currentLanguage === 'it' ? 'Nome Banca' : 'Bank Name'}
+                    </label>
+                    <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                      {company.bank || (
+                        <span className="text-red-600 font-medium">⚠ Campo obbligatorio mancante</span>
+                      )}
+                    </div>
+                  </div>
+                  
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                      IBAN
+                    </label>
+                    <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                      {company.iban || (
+                        <span className="text-red-600 font-medium">⚠ Campo obbligatorio mancante</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                
+                {/* Second Row with BIC/SWIFT and Bank City */}
+                <div className="grid grid-cols-2 gap-6">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                      {currentLanguage === 'it' ? 'Codice BIC/SWIFT' : 'BIC/SWIFT Code'}
+                    </label>
+                    <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                      {company.bicSwift || (
+                        <span className="text-red-600 font-medium">⚠ Campo obbligatorio mancante</span>
+                      )}
+                    </div>
+                  </div>
+                  
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                      {currentLanguage === 'it' ? 'Città Banca' : 'Bank City'}
+                    </label>
+                    <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                      {company.bankCity || (
+                        <span className="text-red-600 font-medium">⚠ Campo obbligatorio mancante</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+
+
+            {activeTab === 'rappresentante' && (
+              <div className="space-y-8">
+                <div className="flex items-center space-x-3 pb-4 border-b border-indigo-200/60">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-100 to-indigo-50 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                    </svg>
+                  </div>
+                  <h3 className="text-xl font-light text-indigo-800">
+                    {currentLanguage === 'it' ? 'Dati del Rappresentante Legale' : 'Legal Representative Information'}
+                  </h3>
+                </div>
+
+                {/* Personal Information Grid */}
+                <div className="space-y-6">
+                  {/* Name and Tax Code */}
+                  <div className="grid grid-cols-3 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Nome' : 'First Name'}
+                      </label>
+                      <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeFirstName || 'N/A'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Cognome' : 'Last Name'}
+                      </label>
+                      <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeLastName || 'N/A'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Codice Fiscale' : 'Tax Code'}
+                      </label>
+                      <div className="text-sm font-medium text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm font-mono">
+                        {company.representativeCodiceFiscale || 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Birth Information */}
+                  <div className="grid grid-cols-3 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Data di Nascita' : 'Date of Birth'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeBirthDate ? new Date(company.representativeBirthDate).toLocaleDateString('it-IT') : 'N/A'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Luogo di Nascita' : 'Place of Birth'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeBirthPlace || 'N/A'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Provincia di Nascita' : 'Birth Province'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeBirthProvince || 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Contact Information */}
+                  <div className="grid grid-cols-2 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Email' : 'Email'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeEmail || 'N/A'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Telefono' : 'Phone Number'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativePhoneNumber || 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Nationality Only */}
+                  <div className="grid grid-cols-1 gap-6">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+                        {currentLanguage === 'it' ? 'Nazionalità' : 'Nationality'}
+                      </label>
+                      <div className="text-sm text-slate-700 px-3 py-2 bg-gradient-to-r from-white to-slate-50 border border-slate-200 rounded shadow-sm">
+                        {company.representativeNationality || 'N/A'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Legal Status Banner */}
+                  <div className="bg-gradient-to-r from-indigo-50 to-blue-50 border border-indigo-200 rounded-lg p-4 mt-6">
+                    <div className="flex items-start space-x-3">
+                      <Shield className="w-5 h-5 text-indigo-600 mt-0.5" />
+                      <div>
+                        <h4 className="font-semibold text-indigo-800">
+                          {currentLanguage === 'it' ? 'Stato Legale' : 'Legal Status'}
+                        </h4>
+                        <p className="text-sm text-indigo-700 mt-1">
+                          {currentLanguage === 'it' 
+                            ? 'Questi dati sono stati forniti durante la registrazione aziendale e sono utilizzati per la generazione di documenti legali e contratti.'
+                            : 'This information was provided during company registration and is used for generating legal documents and contracts.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'assets' && (
+              <div className="space-y-8">
+                <div className="flex items-center justify-between pb-6 border-b border-slate-200">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-slate-100 to-slate-50 flex items-center justify-center border border-slate-200">
+                      <svg className="w-5 h-5 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                      </svg>
+                    </div>
+                    <div>
+                      <h3 className="text-2xl font-light text-slate-800">{t('companyAssets')}</h3>
+                      <p className="text-sm text-slate-500">{t('completeManagementCompanyAssets')}</p>
+                    </div>
+                  </div>
+                  
+                  {/* Excel Import Button - Fixed Click Handler */}
+
+                </div>
+
+                {/* Asset Tabs Navigation */}
+                <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="flex border-b border-slate-200">
+                    {[
+                      { 
+                        id: 'terreni', 
+                        label: t('terreni'), 
+                        count: savedLandAssets.length + (savedLandAssets.length === 0 ? (importedTerreni.length > 0 ? importedTerreni.length : landEntries.filter(entry => 
+                          entry.municipality?.trim() && 
+                          entry.province?.trim() && 
+                          entry.foglio?.trim() && 
+                          entry.particella?.trim()
+                        ).length) : 0), 
+                        color: 'green' 
+                      },
+                      { 
+                        id: 'fabbricati', 
+                        label: t('fabbricati'), 
+                        count: savedBuildingAssets.length + (savedBuildingAssets.length === 0 ? buildingEntries.filter(entry => 
+                          entry.municipality?.trim() && 
+                          entry.province?.trim() && 
+                          entry.foglio?.trim() && 
+                          entry.particella?.trim()
+                        ).length : 0), 
+                        color: 'blue' 
+                      },
+                      { 
+                        id: 'veicoli', 
+                        label: t('veicoli'), 
+                        count: savedVehicleAssets.length + (savedVehicleAssets.length === 0 ? vehicleEntries.filter(entry => 
+                          entry.modello?.trim() && 
+                          entry.targa?.trim() && 
+                          entry.telaio?.trim()
+                        ).length : 0), 
+                        color: 'purple' 
+                      }
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        onClick={() => setActiveAssetTab(tab.id as 'terreni' | 'fabbricati' | 'veicoli')}
+                        className={`flex-1 px-6 py-4 text-sm font-medium transition-colors ${
+                          activeAssetTab === tab.id
+                            ? tab.color === 'green' 
+                              ? 'bg-green-50 text-green-700 border-b-2 border-green-500'
+                              : tab.color === 'blue'
+                              ? 'bg-blue-50 text-blue-700 border-b-2 border-blue-500'
+                              : 'bg-purple-50 text-purple-700 border-b-2 border-purple-500'
+                            : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-center space-x-2">
+                          <span>{tab.label}</span>
+                          <span className={`px-2 py-1 rounded-full text-xs ${
+                            activeAssetTab === tab.id
+                              ? tab.color === 'green' 
+                                ? 'bg-green-100 text-green-700'
+                                : tab.color === 'blue'
+                                ? 'bg-blue-100 text-blue-700'
+                                : 'bg-purple-100 text-purple-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {tab.count}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* MODERN ASSET MANAGEMENT - Clean read-only summary + CTA */}
+                <div className="bg-gradient-to-br from-slate-50 to-white border border-slate-200 shadow-lg rounded-lg p-8">
+                  <div className="text-center mb-8">
+                    <h3 className="text-2xl font-bold text-slate-800 mb-2">
+                      {currentLanguage === 'it' ? 'Gestione Patrimonio Aziendale' : 'Company Asset Management'}
+                    </h3>
+                    <p className="text-slate-600">
+                      {currentLanguage === 'it' 
+                        ? 'Gestisci terreni, fabbricati e veicoli con la nuova interfaccia moderna'
+                        : 'Manage lands, buildings, and vehicles with the modern interface'
+                      }
+                    </p>
+                  </div>
+
+                  {/* Asset Summary */}
+                  <div className="grid grid-cols-3 gap-6 mb-8">
+                    <div className="text-center">
+                      <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                        <span className="text-2xl text-green-600">🌱</span>
+                      </div>
+                      <h4 className="font-semibold text-lg text-slate-700">
+                        {currentLanguage === 'it' ? 'Terreni' : 'Lands'}
+                      </h4>
+                      <p className="text-3xl font-bold text-green-600 mt-1">
+                        {(assetsData?.terreni || []).length}
+                      </p>
+                    </div>
+                    <div className="text-center">
+                      <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                        <span className="text-2xl text-blue-600">🏢</span>
+                      </div>
+                      <h4 className="font-semibold text-lg text-slate-700">
+                        {currentLanguage === 'it' ? 'Fabbricati' : 'Buildings'}
+                      </h4>
+                      <p className="text-3xl font-bold text-blue-600 mt-1">
+                        {(assetsData?.fabbricati || []).length}
+                      </p>
+                    </div>
+                    <div className="text-center">
+                      <div className="w-16 h-16 bg-purple-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                        <span className="text-2xl text-purple-600">🚚</span>
+                      </div>
+                      <h4 className="font-semibold text-lg text-slate-700">
+                        {currentLanguage === 'it' ? 'Veicoli' : 'Vehicles'}
+                      </h4>
+                      <p className="text-3xl font-bold text-purple-600 mt-1">
+                        {(assetsData?.veicoli || []).length}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* CTA Button */}
+                  <div className="text-center">
+                    <Button 
+                      size="lg" 
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 py-3 text-lg font-semibold"
+                      data-testid="button-manage-assets"
+                      onClick={() => {
+                        // Use instant client-side navigation
+                        window.history.pushState({}, '', `/companies/${id}/assets-management`);
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                      }}
+                    >
+                      {currentLanguage === 'it' 
+                        ? '🔧 Gestisci Assets' 
+                        : '🔧 Manage Assets'
+                      }
+                    </Button>
+                    <p className="text-sm text-slate-500 mt-3">
+                      {currentLanguage === 'it' 
+                        ? 'Modifica terreni, fabbricati e veicoli con la nuova interfaccia'
+                        : 'Edit lands, buildings and vehicles with the new interface'
+                      }
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'reports' && (
+                <div className="space-y-6">
+                  <h3 className="text-xl font-semibold text-slate-800 mb-6">
+                    {currentLanguage === 'it' ? 'Report Blockchain' : 'Blockchain Reports'}
+                  </h3>
+                  {reportsLoading ? (
+                    <p data-testid="status-reports-loading">{currentLanguage === 'it' ? 'Caricamento...' : 'Loading...'}</p>
+                  ) : reportsError ? (
+                    <p data-testid="status-reports-error">{String(reportsError)}</p>
+                  ) : blockchainReports.length === 0 ? (
+                    <p data-testid="text-no-reports">{currentLanguage === 'it' ? 'Nessun report disponibile' : 'No reports available'}</p>
+                  ) : (
+                    <div className="space-y-4">
+                      {blockchainReports.map((r: any, i: number) => (
+                        <div key={r.id ?? i} className="p-4 rounded border">
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium">{r.title ?? `Report #${i + 1}`}</span>
+                            {r.url && (
+                              <a href={r.url} target="_blank" rel="noreferrer" className="text-blue-600 underline" data-testid={`link-report-${i}`}>
+                                {currentLanguage === 'it' ? 'Apri' : 'Open'}
+                              </a>
+                            )}
+                          </div>
+                          {r.summary && <p className="text-sm text-slate-600 mt-2">{r.summary}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </Layout>
+  );
+}
